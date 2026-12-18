@@ -7,6 +7,8 @@
 import * as sched from '../js/scheduler.js';
 import * as parser from '../js/parser.js';
 import * as md from '../js/markdown.js';
+import { mergeStates, stableStringify } from '../js/merge.js';
+import { parseRepoInput, normalizeToken, normalizeSyncConfig, toBase64Utf8, fromBase64Utf8 } from '../js/github.js';
 
 const results = [];
 let group = 'General';
@@ -474,6 +476,220 @@ if (!fixturesAvailable) {
     ok(sawSvg, 'expected the Analysis II SVG diagram to render');
   });
 }
+
+/* ============================ cloud sync helpers ========================= */
+
+section('Cloud sync · pure merge logic');
+const T = 1800000000000;
+const iso = (ms) => new Date(ms).toISOString();
+function makeSrs(over = {}) {
+  return {
+    due: '2026-12-20', interval: 4, ease: 2.58, reps: 1, reviews: 1, lapses: 0,
+    greenStreak: 1, pendingQueue: null, lastReview: '2026-12-18', lastRating: 'green',
+    updatedAt: 0, ...over,
+  };
+}
+function makeCard(id = 'c1', over = {}) {
+  return {
+    id, sourceId: 'file:deck/note', deckId: 'deck', front: 'Question', back: 'Answer',
+    createdAt: iso(T - 100000), srs: makeSrs(), ...over,
+  };
+}
+function makeState(over = {}) {
+  const meta = { library: T, tuning: T, schedule: T, theme: T, progressResetAt: 0, libraryResetAt: 0, ...(over.meta || {}) };
+  const mergedOver = { ...over };
+  delete mergedOver.meta;
+  return {
+    version: 2,
+    settings: { theme: 'auto' },
+    sources: [{ id: 'file:deck/note', name: 'Note.md', kind: 'file', deckId: 'deck', importedAt: iso(T - 100000), cardCount: 1 }],
+    cards: [makeCard()],
+    deckLabels: { deck: ['Deck'] },
+    deckSettings: {},
+    schedule: { morning: { decks: ['deck'], cards: [] }, evening: { decks: ['deck'], cards: [] } },
+    reviewLog: [],
+    updatedAt: T,
+    meta,
+    tombstones: { cards: {}, sources: {} },
+    ...mergedOver,
+  };
+}
+
+test('identical states merge to an identical state', () => {
+  const a = makeState();
+  eq(stableStringify(mergeStates(a, a)), stableStringify(a));
+});
+
+test('cards are unioned and the newer per-card rating wins', () => {
+  const local = makeState({
+    updatedAt: T + 400,
+    cards: [makeCard('c1', { srs: makeSrs({ updatedAt: T + 400, lastRating: 'green', due: '2026-12-22' }) })],
+  });
+  const remote = makeState({
+    updatedAt: T + 500,
+    meta: { library: T + 100 },
+    sources: [
+      { id: 'file:deck/note', name: 'Note.md', kind: 'file', deckId: 'deck', importedAt: iso(T - 100000), cardCount: 1 },
+      { id: 'file:deck/note2', name: 'Note2.md', kind: 'file', deckId: 'deck', importedAt: iso(T + 100), cardCount: 1 },
+    ],
+    cards: [
+      makeCard('c1', { srs: makeSrs({ updatedAt: T + 50, lastRating: 'yellow', due: '2026-12-20' }) }),
+      makeCard('c2', { sourceId: 'file:deck/note2', createdAt: iso(T + 100), front: 'New Q', back: 'New A', srs: makeSrs({ updatedAt: T + 100 }) }),
+    ],
+  });
+  const merged = mergeStates(local, remote);
+  eq(merged.cards.map((c) => c.id), ['c1', 'c2']);
+  eq(merged.cards.find((c) => c.id === 'c1').srs.lastRating, 'green');
+  eq(merged.cards.find((c) => c.id === 'c1').srs.updatedAt, T + 400);
+  eq(merged.sources.map((s) => s.id), ['file:deck/note', 'file:deck/note2']);
+});
+
+test('remote newer per-card rating beats local progress (phone → PC)', () => {
+  const local = makeState({ updatedAt: T + 400, cards: [makeCard('c1', { srs: makeSrs({ updatedAt: T + 400, lastRating: 'green' }) })] });
+  const remote = makeState({
+    updatedAt: T + 900,
+    cards: [makeCard('c1', { srs: makeSrs({ updatedAt: T + 900, lastRating: 'red', pendingQueue: 'evening', interval: 0, due: '2026-12-18' }) })],
+  });
+  const card = mergeStates(local, remote).cards[0];
+  eq([card.srs.lastRating, card.srs.pendingQueue, card.srs.updatedAt], ['red', 'evening', T + 900]);
+});
+
+test('legacy cards without srs.updatedAt fall back to the more-reviewed state', () => {
+  const local = makeState({ cards: [makeCard('c1', { srs: makeSrs({ updatedAt: 0, reviews: 1, due: '2026-12-20' }) })] });
+  const remote = makeState({ cards: [makeCard('c1', { srs: makeSrs({ updatedAt: 0, reviews: 4, due: '2027-01-10' }) })] });
+  eq(mergeStates(local, remote).cards[0].srs.reviews, 4);
+});
+
+test('tombstoned cards stay deleted; a newer re-import survives the old tombstone', () => {
+  const localDeleted = makeState({
+    updatedAt: T + 500,
+    meta: { library: T + 500 },
+    sources: [],
+    cards: [],
+    deckLabels: {},
+    tombstones: { cards: { c1: T + 500 }, sources: {} },
+  });
+  const remote = makeState();
+  eq(mergeStates(localDeleted, remote).cards.length, 0);
+
+  const localReimported = makeState({
+    updatedAt: T + 800,
+    meta: { library: T + 800 },
+    sources: [{ id: 'file:deck/note', name: 'Note.md', kind: 'file', deckId: 'deck', importedAt: iso(T + 800), cardCount: 1 }],
+    cards: [makeCard('c1', { createdAt: iso(T + 800) })],
+    tombstones: { cards: {}, sources: {} },
+  });
+  const remoteOldTombstone = makeState({ tombstones: { cards: { c1: T + 500 }, sources: {} } });
+  const merged = mergeStates(localReimported, remoteOldTombstone);
+  eq(merged.cards.map((c) => c.id), ['c1']);
+  eq(merged.cards[0].createdAt, iso(T + 800));
+});
+
+test('source tombstone deletes its older cards on every device', () => {
+  const local = makeState({
+    meta: { library: T + 600 },
+    sources: [],
+    cards: [],
+    deckLabels: {},
+    tombstones: { cards: { c1: T + 600 }, sources: { 'file:deck/note': T + 600 } },
+  });
+  eq(mergeStates(local, makeState()).cards.length, 0);
+});
+
+test('libraryResetAt drops older remote cards but keeps imports made after the reset', () => {
+  const localReset = makeState({
+    updatedAt: T + 1000,
+    meta: { library: T + 1000, libraryResetAt: T + 1000, progressResetAt: T + 1000 },
+    sources: [],
+    cards: [],
+    deckLabels: {},
+    tombstones: { cards: {}, sources: {} },
+  });
+  const remoteNew = makeState({
+    updatedAt: T + 1500,
+    meta: { library: T + 1500 },
+    sources: [
+      { id: 'file:deck/new', name: 'New.md', kind: 'file', deckId: 'deck', importedAt: iso(T + 1500), cardCount: 1 },
+    ],
+    cards: [
+      makeCard('old', { createdAt: iso(T + 500) }),
+      makeCard('new', { sourceId: 'file:deck/new', createdAt: iso(T + 1500), srs: makeSrs({ updatedAt: T + 1500 }) }),
+    ],
+  });
+  const merged = mergeStates(localReset, remoteNew);
+  eq(merged.cards.map((c) => c.id), ['new']);
+  eq(merged.sources.map((s) => s.id), ['file:deck/new']);
+});
+
+test('schedule, tuning and theme resolve by their own timestamps independent of newer ratings', () => {
+  const local = makeState({
+    updatedAt: T + 5000, // newest overall (e.g. lots of phone ratings)
+    meta: { library: T, schedule: T + 10, tuning: T + 10, theme: T + 10 },
+    schedule: { morning: { decks: ['local-deck'], cards: [] }, evening: { decks: [], cards: [] } },
+    deckSettings: { deck: { easeMultiplier: 1.1 } },
+    settings: { theme: 'light' },
+    cards: [makeCard('c1', { srs: makeSrs({ updatedAt: T + 5000 }) })],
+  });
+  const remote = makeState({
+    updatedAt: T + 100,
+    meta: { library: T + 2000, schedule: T + 2000, tuning: T + 2000, theme: T + 2000 },
+    schedule: { morning: { decks: ['remote-deck'], cards: [] }, evening: { decks: ['deck'], cards: [] } },
+    deckSettings: { deck: { easeMultiplier: 0.75, maxInterval: 90 } },
+    settings: { theme: 'dark' },
+  });
+  const merged = mergeStates(local, remote);
+  eq(merged.schedule.morning.decks, ['remote-deck']);
+  eq(merged.schedule.evening.decks, ['deck']);
+  eq(merged.deckSettings.deck, { easeMultiplier: 0.75, maxInterval: 90 });
+  eq(merged.settings.theme, 'dark');
+  eq(merged.meta.schedule, T + 2000);
+  eq(merged.cards[0].srs.updatedAt, T + 5000); // card still comes from local
+});
+
+test('review log is unioned, cut by the latest progress reset and sorted by time', () => {
+  const local = makeState({
+    meta: { progressResetAt: T + 1000 },
+    reviewLog: [
+      { d: '2026-12-18', t: T + 500, r: 'green', c: 'old' },
+      { d: '2026-12-18', t: T + 1500, r: 'green', c: 'c1' },
+    ],
+  });
+  const remote = makeState({
+    reviewLog: [
+      { d: '2026-12-18', t: T + 500, r: 'green', c: 'old' },
+      { d: '2026-12-18', t: T + 1200, r: 'orange', c: 'c2' },
+      { d: '2026-12-18', t: T + 1500, r: 'green', c: 'c1' },
+    ],
+  });
+  const merged = mergeStates(local, remote);
+  eq(merged.meta.progressResetAt, T + 1000);
+  eq(merged.reviewLog.map((e) => `${e.c}@${e.t}`), [`c2@${T + 1200}`, `c1@${T + 1500}`]);
+});
+
+test('stableStringify ignores object key order', () => {
+  eq(stableStringify({ b: 1, a: { d: 4, c: [2, 1] } }), stableStringify({ a: { c: [2, 1], d: 4 }, b: 1 }));
+});
+
+section('Cloud sync · GitHub config helpers');
+test('repository input accepts owner/repo and GitHub URLs', () => {
+  eq(parseRepoInput('apiccione2006-stack/lumen-sync'), { owner: 'apiccione2006-stack', repo: 'lumen-sync' });
+  eq(parseRepoInput('https://github.com/apiccione2006-stack/lumen-sync/'), { owner: 'apiccione2006-stack', repo: 'lumen-sync' });
+  eq(parseRepoInput('https://github.com/apiccione2006-stack/lumen-sync.git'), { owner: 'apiccione2006-stack', repo: 'lumen-sync' });
+  eq(parseRepoInput('just-a-name'), null);
+  eq(parseRepoInput('owner/repo/extra'), null);
+});
+
+test('token and config normalization strips whitespace and validates branch', () => {
+  eq(normalizeToken(' github_pat_abc123\n'), 'github_pat_abc123');
+  const cfg = normalizeSyncConfig({ token: ' github_pat_x ', owner: 'me', repo: 'lumen-sync', branch: '' });
+  eq(cfg, { token: 'github_pat_x', owner: 'me', repo: 'lumen-sync', branch: 'main', path: 'lumen-sync.json' });
+  eq(normalizeSyncConfig({ token: 'x', owner: 'me', repo: 'r', branch: 'bad branch' }), null);
+});
+
+test('UTF-8 base64 round-trip keeps accents, math symbols and emoji', () => {
+  const text = 'Perché ∫ f(x) dx ≠ 0 — flashcard 🚀\n"quotes" & <tags>';
+  eq(fromBase64Utf8(toBase64Utf8(text)), text);
+});
 
 /* ================================= render ================================ */
 

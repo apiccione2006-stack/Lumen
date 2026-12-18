@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Lumen — Obsidian Flashcards",
   "short_name": "Lumen",
-  "description": "A calm, offline-ready flashcard app for Obsidian Markdown notes, with Morning & Evening queues and adaptive four-color spaced repetition.",
+  "description": "A calm, offline-ready flashcard app for Obsidian Markdown notes, with Morning & Evening queues, adaptive four-color spaced repetition and optional private GitHub sync.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

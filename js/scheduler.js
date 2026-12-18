@@ -119,6 +119,7 @@ export function newSrs(today = dayKey()) {
     pendingQueue: null, // 'evening' when a Red pushed the card to an Evening session
     lastReview: null,
     lastRating: null,
+    updatedAt: 0, // epoch ms of the last schedule change (used by cloud sync merging)
   };
 }
 
@@ -209,6 +210,7 @@ export function simulateReview(srs, rating, context = {}) {
       pendingQueue: 'evening',
       lastReview: today,
       lastRating: 'red',
+      updatedAt: now.getTime(),
     };
   }
 
@@ -251,6 +253,7 @@ export function simulateReview(srs, rating, context = {}) {
     pendingQueue: null,
     lastReview: today,
     lastRating: safeRating,
+    updatedAt: now.getTime(),
   };
 }
 

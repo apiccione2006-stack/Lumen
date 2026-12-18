@@ -787,6 +787,102 @@ code {
 .theme-segment { width: min(100%, 380px); }
 .plan-switch { width: min(100%, 390px); margin-bottom: 16px; }
 
+/* Cloud sync (Settings) */
+.cloud-form .field { margin-bottom: 12px; }
+.cloud-form__row { display: flex; align-items: flex-start; gap: 10px; }
+.cloud-form__row > .field:first-child { flex: 1; min-width: 0; }
+.cloud-form__row .field--branch { flex: none; width: 112px; }
+.cloud-actions { margin-top: 3px; margin-bottom: 2px; }
+.cloud-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.2;
+  font-weight: 720;
+  white-space: nowrap;
+}
+.cloud-badge--ok { background: var(--success-soft); color: var(--success); }
+.cloud-badge--syncing, .cloud-badge--pending { background: var(--brand-soft); color: var(--brand-ink); }
+.cloud-badge--error { background: var(--danger-soft); color: var(--danger); }
+.spinner--xs { width: 12px; height: 12px; border-width: 1.8px; }
+
+.cloud-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--surface-2);
+}
+.cloud-card__icon {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 13px;
+  background: var(--surface);
+  color: var(--text-2);
+}
+.cloud-card__copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cloud-card__copy strong { font-size: 14px; line-height: 1.3; font-weight: 690; color: var(--text); }
+.cloud-card__copy span { font-size: 12.5px; line-height: 1.45; color: var(--text-2); overflow-wrap: anywhere; }
+.cloud-card--ok { background: var(--success-soft); }
+.cloud-card--ok .cloud-card__icon { color: var(--success); }
+.cloud-card--syncing, .cloud-card--pending { background: var(--brand-soft); }
+.cloud-card--syncing .cloud-card__icon, .cloud-card--pending .cloud-card__icon { color: var(--brand); }
+.cloud-card--error { background: var(--danger-soft); }
+.cloud-card--error .cloud-card__icon { color: var(--danger); background: var(--surface); }
+.cloud-card--error .cloud-card__copy span { color: var(--text); opacity: 0.84; }
+
+.cloud-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px 12px;
+  margin: 11px 0 13px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+.cloud-meta > div { min-width: 0; }
+.cloud-meta dt { font-size: 9.5px; line-height: 1.2; font-weight: 740; letter-spacing: 0.065em; text-transform: uppercase; color: var(--text-3); }
+.cloud-meta dd { margin: 2px 0 0; font-size: 12.5px; line-height: 1.35; font-weight: 560; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cloud-meta code { padding: 0; background: transparent; font-size: 11.5px; color: var(--text-2); }
+
+.cloud-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-bottom: 13px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12.8px;
+  line-height: 1.5;
+}
+.cloud-error > .icon { flex: none; margin-top: 1px; }
+.cloud-error strong { display: block; font-size: 13px; font-weight: 690; }
+.cloud-error span { display: block; overflow-wrap: anywhere; }
+
+.cloud-help { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.cloud-help summary { display: flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 650; color: var(--text); cursor: pointer; list-style: none; }
+.cloud-help summary::-webkit-details-marker { display: none; }
+.cloud-help summary .icon { color: var(--brand); }
+.cloud-help[open] summary { margin-bottom: 9px; }
+.cloud-help__steps { margin: 0 0 9px 18px; padding: 0; display: flex; flex-direction: column; gap: 7px; font-size: 12.8px; line-height: 1.55; color: var(--text-2); }
+.cloud-help__steps strong { color: var(--text); font-weight: 650; }
+.cloud-help__note { font-size: 12px; line-height: 1.55; color: var(--text-3); }
+.cloud-help a.md-link { color: var(--brand); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+
+@media (min-width: 720px) {
+  .cloud-meta { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
 .tune-tree { display: flex; flex-direction: column; margin: 0 -6px; }
 .tune-row {
   display: grid;

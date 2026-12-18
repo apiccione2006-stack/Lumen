@@ -2,7 +2,7 @@
 
 A calm, offline-ready flashcard app for studying **Obsidian Markdown notes** on iPhone and iPad. Import `.md` files (or paste Markdown), review in **Morning** and **Evening** sessions, and let a custom **four-color adaptive scheduler** decide what comes next.
 
-No build step, no backend, no account. Everything is plain HTML, CSS and ES modules, and all data stays on your device (IndexedDB with a `localStorage` fallback).
+No build step, no Lumen backend, no account. Everything is plain HTML, CSS and ES modules. By default all data stays on your device (IndexedDB with a `localStorage` fallback); an optional **Cloud sync** feature can keep a PC and phone aligned through your own private GitHub repository (`lumen-sync.json`).
 
 ---
 
@@ -79,6 +79,36 @@ Example sequences for repeated Green ratings:
 | Slower (`0.75×`, max 90) | `4 → 9 → 23 → 66 → 90 → 90…` |
 | Faster (`1.25×`, max 365) | `4 → 15 → 64 → 307 → 365 → 365…` |
 
+### Cloud sync — optional PC ↔ phone loop (v1.1)
+**Settings → Cloud sync** connects two or more Lumen installations through one JSON file (`lumen-sync.json`) inside a **private GitHub repository you own** (not the public app repository). There is no Lumen server and no data broker: the browser talks directly to `api.github.com` with a fine-grained token limited to that private repository.
+
+#### One-time setup (about 5 minutes)
+1. On GitHub create a **private** repository named `lumen-sync` and tick **Add a README** so a branch exists.
+2. Open [Fine-grained personal access tokens → Generate new token](https://github.com/settings/personal-access-tokens/new).
+   - **Repository access:** Only select repositories → `lumen-sync`.
+   - **Permissions:** Contents → **Read and write** (Metadata read-only is added automatically).
+   - Generate and copy the token (`github_pat_…`).
+3. In **Lumen → Settings → Cloud sync** paste the token and `your-username/lumen-sync` (branch `main`), then tap **Connect & sync**. The first device uploads its cards, progress, queues and tuning.
+4. On the other device install/open the same Lumen URL, open **Settings → Cloud sync**, and enter the **same token and repository**. It downloads everything on connect automatically. The same token can be used on both devices.
+5. From then on, sync is automatic: shortly after every change (about 2 seconds debounce), at app launch, when returning to the app, and when the device comes back online. **Sync now** forces an immediate pass; **Disconnect** removes the token/config from that device only and leaves the private repository untouched.
+
+#### How merging works (`js/merge.js`)
+Sync is not “newest file overwrites everything”. Every pass fetches GitHub, normalizes and merges both sides, pushes only if the merged result differs from remote, then applies the result locally:
+
+- **Per-card progress:** each rating stamps `card.srs.updatedAt`; when both devices changed the same card offline, the newer rating wins. Legacy cards without a stamp fall back to the one with more reviews.
+- **New/deleted cards:** cards are unioned by stable id. Re-importing a changed note records **tombstones** for removed cards/sources, so deletions propagate instead of being resurrected by the other device. Importing a card again after a delete gets a newer `createdAt` and survives old tombstones.
+- **Global reset:** **Delete all data** records `meta.libraryResetAt` and tombstones, so older remote cards are dropped while cards imported afterwards survive; **Reset progress** stamps every card's SRS and `meta.progressResetAt`, so old remote progress/log entries do not undo the reset.
+- **Queues, deck tuning, theme, library:** each domain has its own timestamp (`meta.schedule`, `meta.tuning`, `meta.theme`, `meta.library`). A burst of phone ratings does **not** overwrite a PC queue/tuning change, and vice versa. Schedule/deck ids from the merged result are normalized by the store.
+- **Review log:** union of entries newer than the latest reset, sorted by time and capped at 5,000.
+- **Conflict handling:** uploads send the known file `sha`; if another device saved first GitHub returns `409`, and Lumen refetches, re-merges and retries (up to 3 attempts).
+- **Local safety:** if the user rates/edits while a network request is in flight, the merged state is not applied over the newer local state; a follow-up pass is queued instead.
+- **Failures:** 401/403/404/422 errors show what to fix in Settings; offline, rate-limit and GitHub 5xx errors retry automatically (15–65 s) and on the `online` event.
+- **Large files:** the Contents API returns `content:""` for files over 1 MB; Lumen then re-fetches the same file with `Accept: application/vnd.github.raw+json`, so the sync file keeps working past 1 MB.
+
+**Secrets:** the token is saved only in `localStorage` (`lumen-sync-config-v1`) on each device. It is **never** part of the app state, the remote sync file, `Export backup`, exports or logs. Revoke it on GitHub and reconnect with a new token if a device is lost. The private repository contains your card text and progress, so keep it private.
+
+**What stays manual on the PC:** when you edit/add notes in Obsidian, re-import the changed `.md` files in Lumen on the PC. Unchanged cards keep their ids and progress; tombstones/new cards then propagate to the phone on the next sync automatically.
+
 ---
 
 ## Scheduler details
@@ -150,6 +180,9 @@ flashcards-pwa/
 │   ├── parser.js               Obsidian Markdown parser, sample deck, schedule importer
 │   ├── markdown.js             Safe Markdown + KaTeX + SVG renderer
 │   ├── storage.js              IndexedDB + localStorage fallback with timestamped envelopes
+│   ├── sync.js                 SyncController: GitHub config, debounce, retries, conflict loop
+│   ├── github.js               Contents API client, UTF-8 base64, error mapping, payload envelope
+│   ├── merge.js                Pure per-card/domain/tombstone merge for two devices
 │   ├── ui.js                   Toasts, accessible modal, confirm/alert dialogs
 │   ├── modals.js               Import flashcards + Import schedule controllers
 │   ├── icons.js                Inline SVG icon set and brand mark
@@ -158,22 +191,24 @@ flashcards-pwa/
 │       ├── home.js             Dashboard and Morning/Evening quick launch
 │       ├── decks.js            Expandable deck tree and multi-select review
 │       ├── plan.js             Queue planner (decks + searchable individual cards)
-│       ├── settings.js         Appearance, deck tuning, library, backup, reset
+│       ├── settings.js         Appearance, cloud sync, deck tuning, library, backup, reset
 │       └── session.js          Study overlay: flip, previews, swipe/tap/keyboard, summary
 ├── vendor/katex/               Local KaTeX 0.16.22 (JS, CSS, WOFF2 fonts, MIT licence)
 ├── icons/                      App icons, maskable icon, Apple touch icon, shortcut icons, SVG
 └── tests/
     ├── test.html               Open over HTTP to run the browser test runner
-    └── tests.js                41 pure-module tests (optional live fixtures skipped if absent)
+    └── tests.js                54 pure-module tests (incl. cloud merge/config helpers; optional live fixtures skipped if absent)
 ```
 
 ### Where state lives
 - **IndexedDB** (`lumen-flashcards` → `kv` → `state`) is primary; **localStorage** (`lumen-state-v1`) is a fallback. Both store `{ savedAt, data }` and the newest copy wins on load.
 - `lumen-theme` in localStorage mirrors the theme for a flash-free first paint.
 - State version is **2**; older v1 data and backups are migrated (`again/hard/good/easy` → `red/orange/yellow/green`) on load.
+- Card timestamps/sync metadata: each `srs.updatedAt` (last rating), `state.updatedAt` (last local mutation), `state.meta` (`library`, `schedule`, `tuning`, `theme`, `progressResetAt`, `libraryResetAt`) and `state.tombstones` (`cards`, `sources`) are used only by cloud merging; old data defaults them to zero/empty.
 - `reviewLog` stores 5,000 recent reviews for the “Reviewed today” count and streak.
-- **Settings → Backup → Export backup** saves the entire state (cards, progress, queues, tuning) as JSON; Restore asks for confirmation before replacing everything. On phones it uses the native share sheet when available.
-- Data is per origin/device. Clearing Safari website data or deleting the home-screen app's data removes it unless you exported a backup.
+- **Settings → Backup → Export backup** saves the entire state (cards, progress, queues, tuning) as JSON; Restore asks for confirmation before replacing everything. On phones it uses the native share sheet when available. **The sync token is never included.**
+- **Cloud sync config** (token + repository/branch + last sync info) lives separately in `localStorage` under `lumen-sync-config-v1`; it is per device and not exported. The remote file is `lumen-sync.json` in your private repository with envelope `{app:"lumen-sync", schema:1, updatedAt, deviceId, savedAt, state}`.
+- Data is per origin/device. Clearing Safari website data or deleting the home-screen app's data removes local data and the token unless you exported a backup/reconnected. A sync-enabled device re-downloads cards/progress from the private repository on the next connection.
 
 ---
 
@@ -234,7 +269,7 @@ Everything is static. Deploy **only the contents of this `flashcards-pwa` folder
    (or `https://<your-username>.github.io/` if you used the `<username>.github.io` repo).
 6. Open that HTTPS URL on your iPhone/iPad and install it (below). All paths and the manifest use relative URLs, so sub-path hosting works, and `.nojekyll` keeps vendor files untouched.
 
-To update later, push the changed files. The service worker is **network-first**, so online launches get fresh files automatically; if you added or removed files in `sw.js`'s precache list, bump `CACHE_NAME` (for example `lumen-shell-v1.0.1`).
+To update later, push the changed files. The service worker is **network-first**, so online launches get fresh files automatically; if you added or removed files in `sw.js`'s precache list, bump `CACHE_NAME` (this cloud-sync release already uses `lumen-shell-v1.1.0` and precaches `merge.js`, `github.js`, `sync.js`). After updating, reload the online app once or twice so the new service worker takes over; existing local data and sync settings are preserved.
 
 ### Netlify (drag-and-drop or Git)
 - **Fastest:** go to [app.netlify.com/drop](https://app.netlify.com/drop) and drag the `flashcards-pwa` folder onto the page. Netlify gives you an HTTPS URL immediately.
@@ -259,7 +294,7 @@ To update later, push the changed files. The service worker is **network-first**
 5. Launch Lumen from its new Home Screen icon. It opens full screen (standalone), uses the Lumen icon, and should show no Safari address bar.
 6. Do one full launch while online so the service worker can cache the app shell. After that, the Home, Decks, Plan, Settings and study screens work offline; import/plan/review without a connection. On iOS you can also long-press the Lumen icon to use the **Morning** and **Evening** quick actions (PWA shortcuts).
 
-**First run tip:** open the installed app → **Import flashcards** → choose the notes from Files (iCloud Drive/Obsidian folder) or paste Markdown → go to **Plan** to assign Morning/Evening decks → back to **Home** and tap a session. Export a backup from **Settings** before changing devices or clearing Safari data.
+**First run tip:** open the installed app → **Import flashcards** → choose the notes from Files (iCloud Drive/Obsidian folder) or paste Markdown → go to **Plan** to assign Morning/Evening decks → back to **Home** and tap a session. For PC ↔ phone sync, set up **Settings → Cloud sync** (private repository + fine-grained token). Export a backup from **Settings** before clearing Safari data.
 
 ---
 
@@ -272,7 +307,7 @@ python -m http.server 8080
 # open http://localhost:8080/tests/test.html
 ```
 
-Expected shipped result: **41 passed · 1 skipped** (scheduler math, Red/Morning/Evening transitions, tuning sequences, previews, parser, schedule importer, Markdown/KaTeX/XSS/SVG safety). The skipped test is the optional live-fixture check; if you temporarily add real notes to `tests/fixtures/` (`a04.md`, `fsm05.md`, `p02.md`, `stm00.md`, `tmm05.md`), it runs those too.
+Expected shipped result: **54 passed · 1 skipped** (scheduler math, Red/Morning/Evening transitions, tuning sequences, previews, parser, schedule importer, Markdown/KaTeX/XSS/SVG safety, and cloud-sync merge/tombstone/domain/review-log/config helpers). The skipped test is the optional live-fixture check; if you temporarily add real notes to `tests/fixtures/` (`a04.md`, `fsm05.md`, `p02.md`, `stm00.md`, `tmm05.md`), it runs those too. Cloud transport and the two-device flow were additionally exercised against an in-memory GitHub Contents API mock (connect, bad-token error, phone rating → auto push → PC pull, PC card import → phone pull, reload startup sync, offline error → recovery).
 
 ---
 
@@ -290,4 +325,5 @@ The code is split so these can be added without touching the scheduler core:
 ## Licences and privacy
 - App code in this folder is yours to use and modify.
 - KaTeX 0.16.22 is bundled under `vendor/katex/` under the MIT License (`vendor/katex/LICENSE`).
-- Lumen makes **no network requests** for your notes, fonts, analytics or syncing; imported content is processed entirely in your browser and stored locally.
+- Lumen makes **no network requests** for your notes, fonts, analytics or tracking. Without Cloud sync the app never contacts a server for your data; with Cloud sync it talks only to `api.github.com` using the token you provide. Imported content is processed in your browser and stored locally (and in your own private sync repository if enabled).
+- Cloud sync uses the GitHub Contents API with a user-supplied fine-grained token limited to one repository. There is no Lumen account and no third-party sync service; GitHub's own terms and privacy policy apply to the private repository.

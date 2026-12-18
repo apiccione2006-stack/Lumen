@@ -149,6 +149,134 @@ function renderTuningPanel(app) {
     </section>`;
 }
 
+/* ------------------------------- cloud sync ------------------------------- */
+
+function formatSyncTime(ts) {
+  if (!ts) return 'Never';
+  try {
+    return new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(ts));
+  } catch (err) {
+    return new Date(ts).toLocaleString();
+  }
+}
+
+function cloudHelpHtml() {
+  return `
+    <details class="cloud-help">
+      <summary>${icon('info', '', 16)}<span>How to set up the private sync repository</span></summary>
+      <ol class="cloud-help__steps">
+        <li>On GitHub create a <strong>private</strong> repository (for example <code>lumen-sync</code>) and tick <strong>Add a README</strong> so its branch exists. Keep it separate from the public app repository.</li>
+        <li>Open <a class="md-link" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Fine-grained personal access tokens → Generate new token</a>. Set <strong>Repository access → Only select repositories → lumen-sync</strong> and <strong>Permissions → Contents → Read and write</strong> (Metadata read-only is added automatically). Generate and copy the token.</li>
+        <li>Paste the token and <code>your-username/lumen-sync</code> here, then <strong>Connect &amp; sync</strong>. On your other device enter the same token and repository: it downloads everything automatically.</li>
+      </ol>
+      <p class="cloud-help__note">The token is saved only in this browser on this device. Synced data lives in your private repository and never includes the token.</p>
+    </details>`;
+}
+
+export function renderCloudSyncPanel(app = {}) {
+  const sync = app.sync;
+  const status = sync && typeof sync.getStatus === 'function'
+    ? sync.getStatus()
+    : { state: 'disabled', connected: false, busy: false, error: null, repo: '', branch: 'main', lastSyncedAt: 0 };
+
+  if (!status.connected) {
+    const busy = status.busy || status.state === 'connecting';
+    const draft = sync && sync.connectDraft ? sync.connectDraft : { token: '', repo: '', branch: 'main' };
+    const errorHtml = status.error && status.state !== 'connecting'
+      ? `<div class="cloud-error" role="alert">${icon('alert', '', 18)}<div><strong>Connection failed</strong><span>${escapeHtml(status.error)}</span></div></div>`
+      : '';
+    return `
+      <section class="panel settings-panel cloud-panel" id="cloud-sync-panel" data-sync-state="${escapeHtml(status.state)}" aria-labelledby="set-cloud">
+        <div class="panel-head">
+          <div>
+            <h2 id="set-cloud">Cloud sync</h2>
+            <p>Keep cards, progress, queues and deck tuning aligned between your PC and phone through one private GitHub repository.</p>
+          </div>
+        </div>
+        ${errorHtml}
+        <div class="cloud-form">
+          <label class="field" for="sync-token">
+            <span class="field-label">GitHub token <span class="field-optional">fine-grained · Contents: Read and write</span></span>
+            <input id="sync-token" class="input" type="password" value="${escapeHtml(draft.token || '')}" placeholder="github_pat_…" autocomplete="off" autocapitalize="none" spellcheck="false"${busy ? ' disabled' : ''}>
+          </label>
+          <div class="cloud-form__row">
+            <label class="field" for="sync-repo">
+              <span class="field-label">Private sync repository <span class="field-optional">owner/repo</span></span>
+              <input id="sync-repo" class="input" type="text" value="${escapeHtml(draft.repo || '')}" placeholder="owner/lumen-sync" autocomplete="off" autocapitalize="none" spellcheck="false"${busy ? ' disabled' : ''}>
+            </label>
+            <label class="field field--branch" for="sync-branch">
+              <span class="field-label">Branch</span>
+              <input id="sync-branch" class="input" type="text" value="${escapeHtml(draft.branch || 'main')}" placeholder="main" autocomplete="off" autocapitalize="none" spellcheck="false"${busy ? ' disabled' : ''}>
+            </label>
+          </div>
+        </div>
+        <div class="button-row cloud-actions">
+          <button type="button" class="btn btn-primary" data-action="sync-connect"${busy ? ' disabled' : ''}>${busy ? '<span class="spinner spinner--sm"></span> Connecting…' : `${icon('cloudUpload', '', 19)} Connect &amp; sync`}</button>
+        </div>
+        <p class="field-hint">The token stays in this browser on this device only. It is never written into the sync repository, exported backups or the app itself.</p>
+        ${cloudHelpHtml()}
+      </section>`;
+  }
+
+  const state = ['idle', 'pending', 'syncing', 'error'].includes(status.state) ? status.state : 'idle';
+  const busy = status.busy || state === 'syncing';
+  let tone = 'ok';
+  let badgeIcon = icon('circleCheck', '', 16);
+  let badgeLabel = 'Sync on';
+  let cardIcon = icon('circleCheck', '', 22);
+  let title = 'Everything is up to date';
+  let detail = status.lastSyncedAt ? `Synced ${formatSyncTime(status.lastSyncedAt)}` : 'Connected to GitHub.';
+
+  if (state === 'syncing') {
+    tone = 'syncing';
+    badgeIcon = '<span class="spinner spinner--xs" aria-hidden="true"></span>';
+    badgeLabel = 'Syncing';
+    cardIcon = icon('cloudUpload', '', 22);
+    title = 'Syncing with GitHub…';
+    detail = 'Merging changes made on this device and your other devices.';
+  } else if (state === 'pending') {
+    tone = 'pending';
+    badgeIcon = icon('cloud', '', 16);
+    badgeLabel = 'Saving';
+    cardIcon = icon('cloud', '', 22);
+    title = 'Changes queued';
+    detail = 'Sync starts automatically in a moment.';
+  } else if (state === 'error') {
+    tone = 'error';
+    badgeIcon = icon('alert', '', 16);
+    badgeLabel = 'Needs attention';
+    cardIcon = icon('alert', '', 22);
+    title = 'The last sync did not finish';
+    detail = status.error || 'Check your connection and try Sync now.';
+  }
+
+  return `
+    <section class="panel settings-panel cloud-panel" id="cloud-sync-panel" data-sync-state="${escapeHtml(state)}" aria-labelledby="set-cloud">
+      <div class="panel-head panel-head--row">
+        <div>
+          <h2 id="set-cloud">Cloud sync</h2>
+          <p>Cards, progress, queues and tuning stay aligned across your devices through your private GitHub repository.</p>
+        </div>
+        <span class="cloud-badge cloud-badge--${tone}">${badgeIcon}<span>${badgeLabel}</span></span>
+      </div>
+      <div class="cloud-card cloud-card--${tone}" role="status">
+        <span class="cloud-card__icon" aria-hidden="true">${cardIcon}</span>
+        <div class="cloud-card__copy"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(detail)}</span></div>
+      </div>
+      <dl class="cloud-meta">
+        <div><dt>Repository</dt><dd>${escapeHtml(status.repo)}</dd></div>
+        <div><dt>Branch</dt><dd>${escapeHtml(status.branch)}</dd></div>
+        <div><dt>Device</dt><dd><code>${escapeHtml(sync?.deviceId || '')}</code></dd></div>
+        <div><dt>Last sync</dt><dd>${escapeHtml(formatSyncTime(status.lastSyncedAt))}</dd></div>
+      </dl>
+      <div class="button-row cloud-actions">
+        <button type="button" class="btn btn-primary" data-action="sync-now"${busy ? ' disabled' : ''}>${busy ? '<span class="spinner spinner--sm"></span> Syncing…' : `${icon('rotateCcw', '', 18)} Sync now`}</button>
+        <button type="button" class="btn btn-secondary" data-action="sync-disconnect"${busy ? ' disabled' : ''}>Disconnect</button>
+      </div>
+      <p class="field-hint">Auto-sync runs shortly after every change, at launch, and when you come back online. Offline changes from two devices are merged card by card the next time they sync. The token is stored only on this device and never written to GitHub or backups.</p>
+    </section>`;
+}
+
 /* --------------------------------- render --------------------------------- */
 
 export function renderSettings(app = {}) {
@@ -183,6 +311,8 @@ export function renderSettings(app = {}) {
             <button type="button" class="segment${themePref === 'dark' ? ' is-active' : ''}" role="radio" aria-checked="${themePref === 'dark'}" data-action="set-theme" data-theme="dark">${icon('moon', '', 17)} Dark</button>
           </div>
         </section>
+
+        ${renderCloudSyncPanel(app)}
 
         ${renderTuningPanel(app)}
 
@@ -257,7 +387,7 @@ export function renderSettings(app = {}) {
 
         <footer class="settings-footer">
           <span class="settings-footer__brand">${icon('shield', '', 15)} Lumen ${APP_VERSION}</span>
-          <span>Private by design · no account · works offline</span>
+          <span>Private by design · optional GitHub sync · works offline</span>
         </footer>
       </div>
     </div>`;

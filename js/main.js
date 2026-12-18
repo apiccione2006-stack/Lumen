@@ -17,8 +17,9 @@ import { openImportModal, openScheduleModal, importSampleDeck } from './modals.j
 import { renderHome } from './views/home.js';
 import { renderDecks } from './views/decks.js';
 import { renderPlan, mountPlan, getPlanUi } from './views/plan.js';
-import { renderSettings, mountSettings } from './views/settings.js';
+import { renderSettings, mountSettings, renderCloudSyncPanel } from './views/settings.js';
 import { SessionController } from './views/session.js';
+import { SyncController } from './sync.js';
 
 const TABS = [
   { id: 'home', label: 'Home', icon: 'home' },
@@ -43,6 +44,7 @@ const App = {
   },
   els: {},
   session: null,
+  sync: null,
   themeMedia: null,
   _lastSaveErrorAt: 0,
 
@@ -58,6 +60,8 @@ const App = {
     this.themeMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : { matches: false };
     await store.initStore();
     this.session = new SessionController(this);
+    this.sync = new SyncController(this);
+    store.setChangeListener(() => { if (this.sync) this.sync.onLocalChange(); });
 
     this.applyTheme();
     this.buildTabbar();
@@ -67,6 +71,7 @@ const App = {
 
     this.renderCurrentView({ animate: false, preserveScroll: false });
     this.handleLaunchShortcut();
+    this.sync.start();
   },
 
   /* -------------------------------- theme --------------------------------- */
@@ -180,6 +185,31 @@ const App = {
       search: '',
       limit: 20,
     };
+  },
+
+  /* ------------------------------- cloud sync ------------------------------ */
+
+  /** Called by SyncController whenever its status changes (cheap partial update). */
+  onSyncStatusChanged() {
+    if (this.ui.tab !== 'settings') return;
+    const panel = document.getElementById('cloud-sync-panel');
+    if (!panel) return;
+    const wrap = document.createElement('div');
+    wrap.innerHTML = renderCloudSyncPanel(this).trim();
+    const fresh = wrap.firstElementChild;
+    if (fresh) panel.replaceWith(fresh);
+  },
+
+  /** Called after a cloud merge actually changed this device's store. */
+  onSyncApplied() {
+    this.applyTheme();
+    if (this.session && this.session.active) {
+      // An empty session opened before the first sync finished gets rebuilt
+      // with the freshly downloaded queue. Active study cards are not touched.
+      if (this.session.mode === 'empty' && this.session.opts) this.startSession(this.session.opts);
+      return;
+    }
+    this.refresh({ preserveScroll: true });
   },
 
   /* -------------------------------- sessions ------------------------------- */
@@ -382,6 +412,34 @@ const actions = {
     const ids = [...app.ui.deckSelection].filter((id) => store.getDeck(id));
     if (!ids.length) return;
     app.startSession({ kind: 'decks', deckIds: ids });
+  },
+
+  async 'sync-connect'(el, event, app) {
+    if (!app.sync) return;
+    const panel = document.getElementById('cloud-sync-panel');
+    const token = panel?.querySelector('#sync-token')?.value || '';
+    const repo = panel?.querySelector('#sync-repo')?.value || '';
+    const branch = panel?.querySelector('#sync-branch')?.value || 'main';
+    await app.sync.connect({ token, repo, branch });
+  },
+
+  async 'sync-now'(el, event, app) {
+    if (!app.sync) return;
+    await app.sync.requestSync();
+  },
+
+  async 'sync-disconnect'(el, event, app) {
+    if (!app.sync || !app.sync.isConnected()) return;
+    const ok = await confirmDialog({
+      title: 'Disconnect cloud sync?',
+      message: 'This device stops syncing with the private GitHub repository. Local cards and progress stay here, and the repository is left untouched. You can reconnect any time with the token.',
+      confirmLabel: 'Disconnect',
+      tone: 'danger',
+      iconName: 'wifiOff',
+    });
+    if (!ok) return;
+    app.sync.disconnect();
+    toast('Cloud sync disconnected on this device.', { tone: 'default' });
   },
 
   'toggle-tune-expand'(el, event, app) {

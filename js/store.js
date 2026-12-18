@@ -16,6 +16,13 @@
  * reviewed again and never permanently changes the user's queue plan.
  *
  * A review log entry is tiny (short keys) and is capped at 5,000 reviews.
+ *
+ * Cloud-sync metadata (all optional, default 0/empty for older data):
+ *   updatedAt:   epoch ms of the last local mutation
+ *   meta:        per-domain timestamps used by mergeStates():
+ *                library, schedule, tuning, theme, progressResetAt
+ *   tombstones:  { cards: {id: ts}, sources: {id: ts} } so deletions propagate
+ *   card.srs.updatedAt: epoch ms of the last rating on that card
  */
 
 import {
@@ -30,9 +37,12 @@ export const STATE_VERSION = 2;
 export const QUEUES = ['morning', 'evening'];
 export const TUNING_FIELDS = ['easeMultiplier', 'maxInterval'];
 const MAX_REVIEW_LOG = 5000;
+const META_FIELDS = ['library', 'schedule', 'tuning', 'theme', 'progressResetAt', 'libraryResetAt'];
+const MAX_TOMBSTONE_AGE = 365 * 24 * 60 * 60 * 1000;
 
 let state = blankState();
 let derived = { decks: null, rootIds: [], cardById: new Map(), sourceById: new Map(), today: null };
+let changeListener = null;
 
 /* ------------------------------ state helpers ----------------------------- */
 
@@ -49,7 +59,30 @@ function blankState() {
       evening: { decks: [], cards: [] },
     },
     reviewLog: [],
+    updatedAt: 0,
+    meta: { library: 0, schedule: 0, tuning: 0, theme: 0, progressResetAt: 0, libraryResetAt: 0 },
+    tombstones: { cards: {}, sources: {} },
   };
+}
+
+function sanitizeMeta(raw) {
+  const out = {};
+  for (const field of META_FIELDS) out[field] = Number.isFinite(Number(raw?.[field])) ? Math.max(0, Number(raw[field])) : 0;
+  return out;
+}
+
+function sanitizeTombstones(raw, now = Date.now()) {
+  const out = { cards: {}, sources: {} };
+  for (const bucket of ['cards', 'sources']) {
+    const src = raw && typeof raw[bucket] === 'object' ? raw[bucket] : {};
+    for (const [id, ts] of Object.entries(src)) {
+      const stamp = Number(ts);
+      if (!id || !Number.isFinite(stamp) || stamp <= 0) continue;
+      if (now - stamp > MAX_TOMBSTONE_AGE) continue;
+      out[bucket][id] = stamp;
+    }
+  }
+  return out;
 }
 
 function sanitizeSrs(raw, today) {
@@ -67,6 +100,7 @@ function sanitizeSrs(raw, today) {
     pendingQueue: raw.pendingQueue === 'evening' ? 'evening' : null,
     lastReview: isValidDayKey(raw.lastReview) ? raw.lastReview : null,
     lastRating: normalizeRating(raw.lastRating),
+    updatedAt: Math.max(0, num(raw.updatedAt, 0)), // 0 for data created before cloud sync existed
   };
 }
 
@@ -95,6 +129,9 @@ function normalizeLoaded(raw) {
   const today = dayKey();
   const out = blankState();
   out.settings.theme = ['auto', 'light', 'dark'].includes(raw.settings?.theme) ? raw.settings.theme : 'auto';
+  out.updatedAt = Math.max(0, Number(raw.updatedAt) || 0);
+  out.meta = sanitizeMeta(raw.meta);
+  out.tombstones = sanitizeTombstones(raw.tombstones);
 
   if (raw.deckLabels && typeof raw.deckLabels === 'object') {
     for (const [id, labels] of Object.entries(raw.deckLabels)) {
@@ -300,13 +337,43 @@ function normalizeAllQueues() {
   }
 }
 
+/** Mark a domain as locally modified (used by cloud-sync merging). */
+function touchMeta(domain, ts = Date.now()) {
+  if (!state.meta) state.meta = { library: 0, schedule: 0, tuning: 0, theme: 0, progressResetAt: 0, libraryResetAt: 0 };
+  state.meta[domain] = Math.max(Number(state.meta[domain]) || 0, ts);
+  return ts;
+}
+
+function setTombstone(kind, id, ts = Date.now()) {
+  if (!id) return;
+  if (!state.tombstones) state.tombstones = { cards: {}, sources: {} };
+  if (!state.tombstones[kind]) state.tombstones[kind] = {};
+  state.tombstones[kind][id] = Math.max(Number(state.tombstones[kind][id]) || 0, ts);
+}
+
+function clearTombstone(kind, id) {
+  if (state.tombstones?.[kind]) delete state.tombstones[kind][id];
+}
+
+function notifyChange() {
+  if (typeof changeListener !== 'function') return;
+  try { changeListener(); } catch (err) { console.warn('[Lumen] change listener failed:', err); }
+}
+
 /** Rebuild derived data, clean queues, and schedule a debounced save. */
 function commit() {
+  state.updatedAt = Date.now();
   rebuildDerived();
   normalizeAllQueues();
   pruneDeckLabels();
   pruneDeckSettings();
   queueSave(state);
+  notifyChange();
+}
+
+/** Register the cloud-sync hook. Pass null to remove it. */
+export function setChangeListener(listener) {
+  changeListener = typeof listener === 'function' ? listener : null;
 }
 
 /* --------------------------------- init ---------------------------------- */
@@ -377,8 +444,12 @@ export function getDeckTreeList() {
 
 export function setTheme(theme) {
   if (!['auto', 'light', 'dark'].includes(theme)) return;
+  const ts = Date.now();
   state.settings.theme = theme;
+  state.updatedAt = ts;
+  touchMeta('theme', ts);
   queueSave(state);
+  notifyChange();
 }
 
 /* ----------------------------- deck tuning -------------------------------- */
@@ -452,6 +523,7 @@ export function setDeckSetting(deckId, field, value) {
 
   if (Object.keys(cfg).length) settings[deckId] = cfg;
   else delete settings[deckId];
+  touchMeta('tuning');
   commit();
   return true;
 }
@@ -460,6 +532,7 @@ export function setDeckSetting(deckId, field, value) {
 export function resetDeckSetting(deckId) {
   if (!state.deckSettings?.[deckId]) return false;
   delete state.deckSettings[deckId];
+  touchMeta('tuning');
   commit();
   return true;
 }
@@ -472,8 +545,9 @@ export function resetDeckSetting(deckId) {
  * (or seeded from their Obsidian `<!--SR:…-->` comment when enabled).
  */
 export function importSources(sources, { useEmbeddedSchedule = true } = {}) {
-  const today = dayKey();
-  const nowIso = new Date().toISOString();
+  const ts = Date.now();
+  const today = dayKey(new Date(ts));
+  const nowIso = new Date(ts).toISOString();
   const result = { cards: 0, newCards: 0, kept: 0, seeded: 0, sourceCount: 0, deckCount: 0 };
   const touchedDecks = new Set();
 
@@ -492,6 +566,7 @@ export function importSources(sources, { useEmbeddedSchedule = true } = {}) {
       if (!parsed || seenIds.has(parsed.id)) continue;
       if (!parsed.front?.trim() || !parsed.back?.trim()) continue;
       seenIds.add(parsed.id);
+      clearTombstone('cards', parsed.id);
       const old = oldSourceCards.get(parsed.id);
       if (old) {
         remaining.push({ ...old, deckId: src.deckId, front: parsed.front, back: parsed.back });
@@ -514,6 +589,12 @@ export function importSources(sources, { useEmbeddedSchedule = true } = {}) {
     }
 
     if (!seenIds.size) continue; // nothing usable in this source
+    // Cards removed by this re-import get tombstones so cloud sync deletes
+    // them on other devices instead of resurrecting them from the remote copy.
+    for (const oldId of oldSourceCards.keys()) {
+      if (!seenIds.has(oldId)) setTombstone('cards', oldId, ts);
+    }
+    clearTombstone('sources', src.id);
     state.cards = remaining;
     state.deckLabels[src.deckId] = src.labels.slice();
     state.sources = state.sources.filter((s) => s.id !== src.id);
@@ -530,29 +611,53 @@ export function importSources(sources, { useEmbeddedSchedule = true } = {}) {
   }
 
   result.deckCount = touchedDecks.size;
+  if (result.sourceCount) touchMeta('library', ts);
   commit();
   return result;
 }
 
 export function deleteSource(sourceId) {
-  const count = state.cards.filter((c) => c.sourceId === sourceId).length;
+  const ts = Date.now();
+  const removed = state.cards.filter((c) => c.sourceId === sourceId);
+  for (const card of removed) setTombstone('cards', card.id, ts);
+  setTombstone('sources', sourceId, ts);
   state.cards = state.cards.filter((c) => c.sourceId !== sourceId);
   state.sources = state.sources.filter((s) => s.id !== sourceId);
+  touchMeta('library', ts);
   commit();
-  return count;
+  return removed.length;
 }
 
 export function resetProgress() {
-  const today = dayKey();
-  for (const card of state.cards) card.srs = newSrs(today);
+  const ts = Date.now();
+  const today = dayKey(new Date(ts));
+  // Stamping each card's SRS makes the reset win over older remote progress
+  // during a cloud-sync merge, while still allowing genuinely newer ratings.
+  for (const card of state.cards) card.srs = { ...newSrs(today), updatedAt: ts };
   state.reviewLog = [];
+  touchMeta('progressResetAt', ts);
   commit();
 }
 
 export function clearAllData() {
-  const keepTheme = state.settings.theme;
+  const ts = Date.now();
+  const prev = state;
+  const keepTheme = prev.settings.theme;
   state = blankState();
   state.settings.theme = keepTheme;
+  // Keep existing tombstones (e.g. deleted sources) then tombstone everything
+  // currently present; libraryResetAt also covers cards this device never saw.
+  for (const bucket of ['cards', 'sources']) {
+    for (const [id, stamp] of Object.entries(prev.tombstones?.[bucket] || {})) setTombstone(bucket, id, stamp);
+  }
+  for (const card of prev.cards) setTombstone('cards', card.id, ts);
+  for (const source of prev.sources) setTombstone('sources', source.id, ts);
+  touchMeta('library', ts);
+  touchMeta('schedule', ts);
+  touchMeta('tuning', ts);
+  touchMeta('theme', ts);
+  touchMeta('progressResetAt', ts);
+  touchMeta('libraryResetAt', ts);
   commit();
 }
 
@@ -619,6 +724,7 @@ export function setDeckInQueue(queue, deckId, on) {
       return !(card && isInDeck(card, deckId));
     });
   }
+  touchMeta('schedule');
   commit();
   return true;
 }
@@ -636,6 +742,7 @@ export function setCardInQueue(queue, cardId, on) {
   } else {
     q.cards = q.cards.filter((id) => id !== cardId);
   }
+  touchMeta('schedule');
   commit();
   return true;
 }
@@ -643,6 +750,7 @@ export function setCardInQueue(queue, cardId, on) {
 export function clearQueue(queue) {
   if (!QUEUES.includes(queue)) return;
   state.schedule[queue] = { decks: [], cards: [] };
+  touchMeta('schedule');
   commit();
 }
 
@@ -658,6 +766,7 @@ export function replaceSchedule(schedule) {
       cards: [...new Set(schedule?.evening?.cards || [])],
     },
   };
+  touchMeta('schedule');
   commit();
   return { morning: getQueueSummary('morning'), evening: getQueueSummary('evening') };
 }
@@ -880,6 +989,32 @@ export function restoreNormalizedState(normalized) {
   rebuildDerived();
   normalizeAllQueues();
   pruneDeckLabels();
+  pruneDeckSettings();
   queueSave(state);
   return true;
+}
+
+/* ------------------------------ cloud sync -------------------------------- */
+
+/**
+ * Validate and adopt a state produced by cloud-sync merging.
+ * Unlike restoreNormalizedState(), this accepts a raw (un-normalized) state,
+ * never bumps updatedAt, and does not fire the local-change listener — so it
+ * cannot cause a push loop. The caller (SyncManager) decides whether to push.
+ */
+export function applySyncedState(rawState) {
+  const normalized = normalizeLoaded(rawState);
+  if (!normalized) return false;
+  state = normalized;
+  rebuildDerived();
+  normalizeAllQueues();
+  pruneDeckLabels();
+  pruneDeckSettings();
+  queueSave(state);
+  return true;
+}
+
+/** Deep-clone the current state for merge/sync (does not include secrets). */
+export function snapshotState() {
+  return JSON.parse(JSON.stringify(state));
 }
