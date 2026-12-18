@@ -13,13 +13,14 @@ import { icon, brandMark } from './icons.js';
 import { toast, confirmDialog } from './ui.js';
 import { dayKey } from './scheduler.js';
 import { pluralize, APP_VERSION } from './utils.js';
-import { openImportModal, openScheduleModal, importSampleDeck } from './modals.js';
+import { openImportModal, importSampleDeck } from './modals.js';
 import { renderHome } from './views/home.js';
 import { renderDecks } from './views/decks.js';
-import { renderPlan, mountPlan, getPlanUi } from './views/plan.js';
+import { renderPlan } from './views/plan.js';
 import { renderSettings, mountSettings, renderCloudSyncPanel } from './views/settings.js';
 import { SessionController } from './views/session.js';
 import { SyncController } from './sync.js';
+import { loadSessionPrefs, saveSessionPrefs } from './sessionPrefs.js';
 
 const TABS = [
   { id: 'home', label: 'Home', icon: 'home' },
@@ -35,12 +36,6 @@ const App = {
     deckSelectMode: false,
     deckSelection: new Set(),
     tuneExpanded: new Set(),
-    plan: {
-      queue: 'morning',
-      expanded: { morning: new Set(), evening: new Set() },
-      search: '',
-      limit: 20,
-    },
   },
   els: {},
   session: null,
@@ -130,7 +125,7 @@ const App = {
     let title = 'Lumen';
     switch (tab) {
       case 'decks': html = renderDecks(this); title = 'Decks · Lumen'; break;
-      case 'plan': html = renderPlan(this); title = 'Plan · Lumen'; break;
+      case 'plan': html = renderPlan(); title = 'Plan · Lumen'; break;
       case 'settings': html = renderSettings(this); title = 'Settings · Lumen'; break;
       case 'home':
       default:
@@ -147,7 +142,6 @@ const App = {
     this.updateTabbar();
 
     // View-specific live bindings.
-    if (tab === 'plan') mountPlan(this.els.view, this);
     if (tab === 'settings') mountSettings(this.els.view, this);
   },
 
@@ -157,17 +151,11 @@ const App = {
     this.renderCurrentView({ animate, preserveScroll });
   },
 
-  navigate(tab, { queue = null } = {}) {
+  navigate(tab) {
     if (!TABS.some((t) => t.id === tab)) return;
     if (this.ui.tab === 'decks' && tab !== 'decks') {
       this.ui.deckSelectMode = false;
       this.ui.deckSelection.clear();
-    }
-    if (tab === 'plan' && queue) {
-      const plan = getPlanUi(this);
-      plan.queue = queue;
-      plan.search = '';
-      plan.limit = 20;
     }
     this.ui.tab = tab;
     this.renderCurrentView({ animate: true, preserveScroll: false });
@@ -179,12 +167,6 @@ const App = {
     this.ui.deckSelection = new Set();
     this.ui.deckSelectMode = false;
     this.ui.tuneExpanded = new Set();
-    this.ui.plan = {
-      queue: this.ui.plan?.queue === 'evening' ? 'evening' : 'morning',
-      expanded: { morning: new Set(), evening: new Set() },
-      search: '',
-      limit: 20,
-    };
   },
 
   /* ------------------------------- cloud sync ------------------------------ */
@@ -222,7 +204,7 @@ const App = {
   onSessionClosed(destination) {
     this.applyTheme(); // restore status-bar/meta colour to the app theme
     if (destination && destination.tab) {
-      this.navigate(destination.tab, { queue: destination.queue || null });
+      this.navigate(destination.tab);
     } else {
       this.refresh({ preserveScroll: true });
     }
@@ -461,75 +443,24 @@ const actions = {
     }
   },
 
-  'plan-set-queue'(el, event, app) {
-    const plan = getPlanUi(app);
-    const queue = el.dataset.queue === 'evening' ? 'evening' : 'morning';
-    plan.queue = queue;
-    plan.search = '';
-    plan.limit = 20;
+  'toggle-shuffle-pref'(el, event, app) {
+    const prefs = loadSessionPrefs();
+    saveSessionPrefs({ shuffle: !prefs.shuffle });
     app.refresh({ preserveScroll: true });
-  },
-
-  'plan-toggle-expand'(el, event, app) {
-    const plan = getPlanUi(app);
-    const set = plan.expanded[plan.queue];
-    const deckId = el.dataset.deck;
-    if (!deckId) return;
-    if (set.has(deckId)) set.delete(deckId);
-    else set.add(deckId);
-    app.refresh({ preserveScroll: true });
-  },
-
-  'plan-toggle-deck'(el, event, app) {
-    const plan = getPlanUi(app);
-    const queue = plan.queue;
-    const deckId = el.dataset.deck;
-    if (!deckId) return;
-    const states = store.getQueueDeckStates(queue);
-    const st = states.get(deckId);
-    if (!st || st.coveredByAncestor) return;
-    const on = !st.checked; // unchecked OR indeterminate -> include whole deck
-    store.setDeckInQueue(queue, deckId, on);
-    app.refresh({ preserveScroll: true });
-  },
-
-  'plan-toggle-card'(el, event, app) {
-    const plan = getPlanUi(app);
-    const queue = plan.queue;
-    const cardId = el.dataset.card;
-    const card = store.getCard(cardId);
-    if (!card) return;
-    const q = store.getState().schedule[queue];
-    if (q.decks.some((deckId) => store.isInDeck(card, deckId))) return;
-    const on = !q.cards.includes(cardId);
-    store.setCardInQueue(queue, cardId, on);
-    app.refresh({ preserveScroll: true });
-  },
-
-  'plan-load-more'(el, event, app) {
-    const plan = getPlanUi(app);
-    plan.limit += 20;
-    app.refresh({ preserveScroll: true });
-  },
-
-  'plan-clear-queue'(el, event, app) {
-    const plan = getPlanUi(app);
-    const queue = el.dataset.queue === 'evening' || el.dataset.queue === 'morning' ? el.dataset.queue : plan.queue;
-    const summary = store.getQueueSummary(queue);
-    if (!summary.total) return;
-    store.clearQueue(queue);
-    app.refresh({ preserveScroll: true });
-    toast(`${queue === 'morning' ? 'Morning' : 'Evening'} queue cleared.`, { tone: 'default' });
-  },
-
-  'open-schedule-import'(el, event, app) {
-    openScheduleModal(app);
   },
 
   'start-plan-queue'(el, event, app) {
     const queue = el.dataset.queue === 'evening' ? 'evening' : 'morning';
     if (!store.getQueueSummary(queue).total) return;
     app.startSession({ kind: queue, queue });
+  },
+
+  'start-scope-queue'(el, event, app) {
+    const queue = el.dataset.queue === 'evening' ? 'evening' : 'morning';
+    const scopeDeckId = el.dataset.scope || null;
+    if (!scopeDeckId) return;
+    if (!store.getQueueSummary(queue, { scopeDeckId }).toReview) return;
+    app.startSession({ kind: queue, queue, scopeDeckId });
   },
 
   async 'delete-source'(el, event, app) {

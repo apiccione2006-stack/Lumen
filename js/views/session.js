@@ -6,21 +6,29 @@
  * only decides which card comes next and how the session feels.
  *
  * Four-color ratings (worst → best):
- *   Red    Forgot / Complete blank  → pushed to an Evening session
- *   Orange Hard / Barely knew it    → seed 1 day
- *   Yellow Almost / Minor error     → seed 2 days
- *   Green  Perfect / Recalled fully → seed 4 days
+ *   Red    Forgot / Complete blank  → next Morning Session retry
+ *   Orange Hard / Barely knew it    → seed 1 day, then Evening review when due
+ *   Yellow Almost / Minor error     → seed 2 days, then Evening review when due
+ *   Green  Perfect / Recalled fully → seed 4 days, then Evening review when due
+ *
+ * v1.2 routing: Morning draws new cards + Red retries; Evening reviews only
+ * known cards (Orange/Yellow/Green, interval > 0) when due. Both sessions read
+ * the same unified library. Within a session cards are ALWAYS grouped by
+ * top-level subject (folder): subject A block, then subject B block, etc.
+ * Shuffle can randomise cards only inside each subject block. The in-session
+ * folder button opens the folder/sub-folder tree and the shuffle switch.
  *
  * Gestures: tap card to flip; swipe left = Red, down = Orange, right = Yellow,
  * up = Green (vertical swipes are disabled on long answers so scrolling wins).
- * Every card is rated exactly once per session; Red never re-enters the
- * current session — it is scheduled into Evening by the store.
+ * Every card is rated exactly once per session; nothing is re-inserted.
  */
 
 import * as store from '../store.js';
 import { renderMarkdown } from '../markdown.js';
 import { RATINGS, dayKey, previewIntervals, daysBetween } from '../scheduler.js';
 import { icon } from '../icons.js';
+import { openModal } from '../ui.js';
+import { loadSessionPrefs, saveSessionPrefs, shuffledCopy } from '../sessionPrefs.js';
 import { escapeHtml, pluralize, formatRelativeDay, cx } from '../utils.js';
 
 const RATING_META = {
@@ -80,6 +88,9 @@ export class SessionController {
     this.subtitle = '';
     this.planInfo = null;
     this.includeAll = false;
+    this.scopeDeckId = null;
+    this.baseDeckIds = [];
+    this.shuffle = false;
     this.stats = null;
     this.drag = null;
     this.backScrollable = false;
@@ -103,18 +114,25 @@ export class SessionController {
     this._resetRuntime();
     const kind = ['morning', 'evening', 'decks'].includes(opts.kind) ? opts.kind : 'decks';
     const includeAll = !!opts.includeAll;
+    const scopeDeckId = opts.scopeDeckId || null;
+    const shuffle = opts.shuffle !== undefined ? opts.shuffle === true : loadSessionPrefs().shuffle;
+    const baseDeckIds = kind === 'decks' ? [...new Set(opts.deckIds || [])] : [];
     const plan = kind === 'morning' || kind === 'evening'
-      ? store.getQueueSession(kind, { includeAll })
-      : store.getDecksSession(opts.deckIds || [], { includeAll });
+      ? store.getQueueSession(kind, { includeAll, scopeDeckId })
+      : store.getDecksSession(baseDeckIds, { includeAll, scopeDeckId });
 
     this.active = true;
-    this.opts = { ...opts, kind, includeAll };
+    this.opts = { ...opts, kind, includeAll, scopeDeckId, shuffle };
     this.kind = kind;
     this.includeAll = includeAll;
+    this.scopeDeckId = scopeDeckId;
+    this.baseDeckIds = baseDeckIds;
+    this.shuffle = shuffle;
     this.planInfo = plan;
     this._returnTab = this.app.ui.tab || 'home';
-    this.queue = plan.ids.slice();
-    this.initialCount = plan.ids.length;
+    // Group by subject first, then optionally shuffle only inside each block.
+    this.queue = this._orderQueue(plan.ids, shuffle);
+    this.initialCount = this.queue.length;
     this.currentId = null;
     this.flipped = false;
     this.busy = false;
@@ -122,13 +140,14 @@ export class SessionController {
     this.backScrollable = false;
     this.suppressClickUntil = 0;
 
-    // Titles and context line.
+    // Titles and context line (cards mode overwrites the subtitle with the
+    // current subject · sub-folder in renderCurrent()).
     if (kind === 'morning' || kind === 'evening') {
       this.title = `${QUEUE_LABEL[kind]} Session`;
-      this.subtitle = includeAll ? 'Study ahead' : `${QUEUE_LABEL[kind]} queue`;
+      this.subtitle = includeAll ? 'Study ahead' : (kind === 'morning' ? 'New cards & Red retries' : 'Known cards due');
     } else {
       const derived = store.getDerived();
-      const ids = [...new Set(opts.deckIds || [])].filter((id) => derived.decks.has(id));
+      const ids = baseDeckIds.filter((id) => derived.decks.has(id));
       if (ids.length === 1) {
         const deck = derived.decks.get(ids[0]);
         this.title = deck.name;
@@ -162,6 +181,45 @@ export class SessionController {
     this.renderCurrent({ animateIn: true });
   }
 
+  /** Cards of each top-level subject stay contiguous; shuffle only within a subject. */
+  _orderQueue(ids, shuffle) {
+    const derived = store.getDerived();
+    const rootRank = new Map(derived.rootIds.map((id, index) => [id, index]));
+    const groups = new Map();
+    for (const id of ids) {
+      const card = store.getCard(id);
+      if (!card) continue;
+      const rootId = card.deckId.split('/')[0];
+      if (!groups.has(rootId)) groups.set(rootId, []);
+      groups.get(rootId).push(id);
+    }
+    const roots = [...groups.keys()].sort((a, b) => {
+      const ra = rootRank.has(a) ? rootRank.get(a) : Number.MAX_SAFE_INTEGER;
+      const rb = rootRank.has(b) ? rootRank.get(b) : Number.MAX_SAFE_INTEGER;
+      return ra - rb || a.localeCompare(b);
+    });
+    const out = [];
+    for (const rootId of roots) {
+      const block = groups.get(rootId);
+      out.push(...(shuffle ? shuffledCopy(block) : block));
+    }
+    return out;
+  }
+
+  /** Eligible remaining cards for this session type, optionally narrowed to a folder. */
+  _planIdsFor(scopeDeckId, includeAll = this.includeAll) {
+    if (this.kind === 'morning' || this.kind === 'evening') {
+      return store.getQueueSession(this.kind, { includeAll, scopeDeckId }).ids;
+    }
+    return store.getDecksSession(this.baseDeckIds, { includeAll, scopeDeckId }).ids;
+  }
+
+  /** Re-open the same session with a different folder scope and/or shuffle flag. */
+  restart(overrides = {}) {
+    if (!this.active) return;
+    this.open({ ...this.opts, ...overrides });
+  }
+
   /* -------------------------------- runtime ------------------------------- */
 
   _resetRuntime() {
@@ -188,7 +246,9 @@ export class SessionController {
             <span class="session-title" id="session-title">${escapeHtml(this.title)}</span>
             <span class="session-sub" id="session-sub">${escapeHtml(this.subtitle)}</span>
           </div>
-          <span class="session-count" id="session-count" aria-live="off">${showProgress ? `1 / ${this.initialCount}` : ''}</span>
+          ${showProgress
+            ? `<button type="button" class="session-folder-btn" data-session-action="folders" aria-label="Folders and shuffle" title="Folders &amp; shuffle (F)">${icon('folder', '', 18)}<span id="session-position" aria-live="off">1 / ${this.initialCount}</span></button>`
+            : '<span class="session-count"></span>'}
         </header>
         ${showProgress ? `
         <div class="session-progress" id="session-progress" role="progressbar" aria-label="Cards completed" aria-valuemin="0" aria-valuemax="${this.initialCount}" aria-valuenow="0">
@@ -234,22 +294,28 @@ export class SessionController {
     const derived = store.getDerived();
     const deck = derived.decks.get(card.deckId);
     const deckName = deck?.name || card.deckId;
+    const rootDeckId = card.deckId.split('/')[0];
+    const rootDeck = derived.decks.get(rootDeckId);
+    const rootName = rootDeck?.name || rootDeckId;
     const deckPath = deck?.labels.join(' / ') || card.deckId;
 
-    // Live previews reflect this card's ease, streak, deck tuning AND session
-    // type (Red says "Tonight" in Morning, "Tomorrow evening" in Evening).
+    // The header subtitle shows the current folder/sub-folder while studying.
+    const subEl = this.root.querySelector('#session-sub');
+    if (subEl) subEl.textContent = deckName && deckName !== rootName ? `${rootName} · ${deckName}` : rootName;
+
+    // Live previews reflect this card's ease, streak and deck tuning.
+    // Red always says "Tomorrow morning" under the v1.2 routing.
     const now = new Date();
     const previewCtx = {
       today: dayKey(now),
       now,
-      sessionKind: this.kind,
       tuning: store.getDeckTuning(card.deckId),
     };
     const previews = previewIntervals(card.srs, previewCtx);
 
     const frontHtml = renderMarkdown(card.front);
     const backHtml = renderMarkdown(card.back);
-    const pill = `<span class="card-deck-pill" title="${escapeHtml(deckPath)}">${icon('layers', '', 14)}<span>${escapeHtml(deckName)}</span></span>`;
+    const pill = `<span class="card-deck-pill" title="${escapeHtml(deckPath)}">${icon('folder', '', 14)}<span>${escapeHtml(deckName)}</span></span>`;
 
     const stage = this.root.querySelector('#session-stage');
     const bottom = this.root.querySelector('#session-bottom');
@@ -275,7 +341,7 @@ export class SessionController {
     bottom.innerHTML = `
       <div class="flip-hint" id="flip-hint">
         ${icon('eye', '', 18)}<span class="flip-hint__text">Tap the card to reveal the answer</span>
-        <span class="flip-hint__keys">Space to flip</span>
+        <span class="flip-hint__keys">Space flip · F folders</span>
       </div>
       <div class="rating-bar" id="rating-bar" role="group" aria-label="Rate your recall" aria-hidden="true">
         ${RATINGS.map((rating) => this._ratingButton(rating, previews[rating])).join('')}
@@ -287,7 +353,7 @@ export class SessionController {
   }
 
   _updateProgress() {
-    const countEl = this.root.querySelector('#session-count');
+    const countEl = this.root.querySelector('#session-position');
     const progress = this.root.querySelector('#session-progress');
     const fill = this.root.querySelector('#session-progress-fill');
     if (!countEl || !progress || !fill) return;
@@ -533,6 +599,121 @@ export class SessionController {
     if (overlay) overlay.classList.remove('is-visible');
   }
 
+  /* ------------------------- folders & shuffle sheet ----------------------- */
+
+  openFolders() {
+    if (!this.active || this.mode !== 'cards' || this.busy) return;
+    const derived = store.getDerived();
+
+    // Remaining cards eligible for this session across every folder in scope.
+    const baseIds = this._planIdsFor(null, this.includeAll);
+    const counts = new Map();
+    for (const id of baseIds) {
+      const card = store.getCard(id);
+      if (!card) continue;
+      const parts = card.deckId.split('/');
+      for (let i = 1; i <= parts.length; i++) {
+        const did = parts.slice(0, i).join('/');
+        counts.set(did, (counts.get(did) || 0) + 1);
+      }
+    }
+    const total = baseIds.length;
+    let selectedScope = this.scopeDeckId || null;
+    let draftShuffle = !!this.shuffle;
+    const expanded = new Set();
+    if (selectedScope) {
+      const parts = selectedScope.split('/');
+      for (let i = 1; i < parts.length; i++) expanded.add(parts.slice(0, i).join('/'));
+    }
+
+    const renderList = () => {
+      const rows = [];
+      rows.push(`
+        <div class="folder-row folder-row--all${selectedScope === null ? ' is-selected' : ''}" style="--depth:0">
+          <span class="folder-row__chev folder-row__chev--empty" aria-hidden="true"></span>
+          <button type="button" class="folder-row__main" data-folder-select="" role="radio" aria-checked="${selectedScope === null}">
+            <span class="folder-row__radio" aria-hidden="true"></span>
+            <span class="folder-row__icon">${icon('layers', '', 18)}</span>
+            <span class="folder-row__copy"><strong>All subjects</strong><small>Subject blocks one after another · never mixed</small></span>
+            <span class="folder-row__count">${total}</span>
+          </button>
+        </div>`);
+
+      const visit = (id) => {
+        const deck = derived.decks.get(id);
+        if (!deck) return;
+        const count = counts.get(id) || 0;
+        const hasChildren = deck.childIds.length > 0;
+        const isExpanded = expanded.has(id);
+        const isSelected = selectedScope === id;
+        const disabled = count === 0;
+        const chev = hasChildren
+          ? `<button type="button" class="folder-row__chev" data-folder-expand="${escapeHtml(id)}" aria-expanded="${isExpanded}" aria-label="${isExpanded ? 'Collapse' : 'Expand'} ${escapeHtml(deck.name)}"${disabled ? ' disabled' : ''}>${icon(isExpanded ? 'chevronDown' : 'chevronRight', '', 17)}</button>`
+          : '<span class="folder-row__chev folder-row__chev--empty" aria-hidden="true"></span>';
+        rows.push(`
+          <div class="folder-row${isSelected ? ' is-selected' : ''}${disabled ? ' is-disabled' : ''}" style="--depth:${deck.depth + 1}">
+            ${chev}
+            <button type="button" class="folder-row__main" data-folder-select="${escapeHtml(id)}" role="radio" aria-checked="${isSelected}"${disabled ? ' disabled' : ''}>
+              <span class="folder-row__radio" aria-hidden="true"></span>
+              <span class="folder-row__icon">${icon(hasChildren ? 'folder' : 'fileText', '', 18)}</span>
+              <span class="folder-row__copy"><strong>${escapeHtml(deck.name)}</strong>${hasChildren ? `<small>${deck.childIds.length} ${deck.childIds.length === 1 ? 'sub-folder' : 'sub-folders'}</small>` : ''}</span>
+              <span class="folder-row__count">${count}</span>
+            </button>
+          </div>`);
+        if (hasChildren && isExpanded) {
+          for (const childId of deck.childIds) visit(childId);
+        }
+      };
+      for (const rootId of derived.rootIds) visit(rootId);
+      return rows.join('');
+    };
+
+    const modal = openModal({
+      title: 'Folders & shuffle',
+      subtitle: 'Cards always stay grouped by subject. Shuffle changes the order only inside the same subject.',
+      size: 'md',
+      className: 'modal--folders',
+      content: `
+        <div class="folder-picker" id="folder-picker-list" role="radiogroup" aria-label="Session folders">${renderList()}</div>
+        <label class="switch-row folder-shuffle-switch">
+          <input type="checkbox" id="folder-shuffle-toggle"${draftShuffle ? ' checked' : ''}>
+          <span class="switch" aria-hidden="true"></span>
+          <span class="switch-row__copy"><strong>Shuffle within each subject</strong><small>Randomises the cards of one subject at a time. Two subjects are never mixed together.</small></span>
+        </label>`,
+      footer: `<button type="button" class="btn btn-secondary" data-folder-cancel>Cancel</button><button type="button" class="btn btn-primary" data-folder-apply>${icon('shuffle', '', 18)} Apply &amp; restart</button>`,
+    });
+
+    const listEl = modal.body.querySelector('#folder-picker-list');
+    const rerender = () => { listEl.innerHTML = renderList(); };
+
+    modal.body.addEventListener('click', (event) => {
+      const expandBtn = event.target.closest('[data-folder-expand]');
+      if (expandBtn) {
+        const id = expandBtn.dataset.folderExpand;
+        if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
+        rerender();
+        return;
+      }
+      const selectBtn = event.target.closest('[data-folder-select]');
+      if (selectBtn) {
+        if (selectBtn.disabled) return;
+        selectedScope = selectBtn.dataset.folderSelect || null;
+        rerender();
+      }
+    });
+    modal.body.addEventListener('change', (event) => {
+      if (event.target.id === 'folder-shuffle-toggle') draftShuffle = event.target.checked;
+    });
+    modal.footer.addEventListener('click', (event) => {
+      if (event.target.closest('[data-folder-cancel]')) { modal.close('cancel'); return; }
+      if (!event.target.closest('[data-folder-apply]')) return;
+      saveSessionPrefs({ shuffle: draftShuffle });
+      const changed = (selectedScope || null) !== (this.scopeDeckId || null) || draftShuffle !== !!this.shuffle;
+      modal.close('apply');
+      if (changed) this.restart({ scopeDeckId: selectedScope, shuffle: draftShuffle });
+    });
+  }
+
   /* ------------------------------ empty states ----------------------------- */
 
   _renderEmpty() {
@@ -540,25 +721,44 @@ export class SessionController {
     this._setKindClasses();
     const kind = this.kind;
     const plan = this.planInfo;
-    const queueName = QUEUE_LABEL[kind] || '';
     const today = store.getDerived().today;
     const total = plan.total;
     const nextDays = plan.nextDue ? daysBetween(today, plan.nextDue) : null;
     const nextLine = nextDays !== null ? `Next card due ${formatRelativeDay(nextDays)}.` : '';
+    const scopeDeck = this.scopeDeckId ? store.getDeck(this.scopeDeckId) : null;
+    const scopeLabel = scopeDeck ? ` in ${scopeDeck.name}` : '';
 
     let title;
     let text;
     let primary;
     let secondary = `<button type="button" class="btn btn-secondary btn-lg" data-session-action="exit">Back</button>`;
 
-    if (kind === 'morning' || kind === 'evening') {
+    if (kind === 'morning') {
       if (!total) {
-        title = `Your ${queueName} queue is empty`;
-        text = `Assign decks, sub-decks, or individual cards to ${queueName}, then come back for a one-tap start. Red ratings also push cards into Evening automatically.`;
-        primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="plan-queue" data-session-primary>${icon('calendar', '', 19)} Plan ${queueName} queue</button>`;
+        title = 'No new cards to learn';
+        text = 'Morning teaches new cards and retries cards rated Red. Import notes or add cards to get started; known cards are reviewed in the Evening.';
+        primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="plan-queue" data-session-primary>${icon('calendar', '', 19)} Open Plan</button>`;
+      } else if (!plan.availableCount) {
+        title = 'No new cards or Red retries yet';
+        text = `Everything new here has been learned already.${nextLine ? ` ${nextLine}` : ''}`;
+        primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="study-ahead" data-session-primary>${icon('play', '', 19)} Study ${pluralize(total, 'card')} ahead</button>`;
       } else {
         title = 'You’re all caught up';
-        text = `Nothing in your ${queueName} queue is due right now.${nextLine ? ` ${nextLine}` : ''}`;
+        text = `No new cards or Red retries are due${scopeLabel} right now.${nextLine ? ` ${nextLine}` : ''}`;
+        primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="study-ahead" data-session-primary>${icon('play', '', 19)} Study ${pluralize(total, 'card')} ahead</button>`;
+      }
+    } else if (kind === 'evening') {
+      if (!total) {
+        title = 'No known cards yet';
+        text = 'Evening only reviews cards you already know. Rate a card Orange, Yellow or Green in the Morning (or in a deck review) and it moves here for its future evening reviews. Red cards wait for the next Morning.';
+        primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="plan-queue" data-session-primary>${icon('calendar', '', 19)} Open Plan</button>`;
+      } else if (!plan.availableCount) {
+        title = 'No reviews due tonight';
+        text = `All your known cards${scopeLabel} are scheduled for later.${nextLine ? ` ${nextLine}` : ''}`;
+        primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="study-ahead" data-session-primary>${icon('play', '', 19)} Study ${pluralize(total, 'card')} ahead</button>`;
+      } else {
+        title = 'You’re all caught up';
+        text = `No known cards are due${scopeLabel} right now.${nextLine ? ` ${nextLine}` : ''}`;
         primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="study-ahead" data-session-primary>${icon('play', '', 19)} Study ${pluralize(total, 'card')} ahead</button>`;
       }
     } else if (!total) {
@@ -616,6 +816,15 @@ export class SessionController {
         otherButton = `<button type="button" class="btn btn-secondary btn-lg" data-session-action="start-other" data-queue="${otherQueue}">${icon(otherQueue === 'evening' ? 'moon' : 'sun', '', 19)} Start ${QUEUE_LABEL[otherQueue]} Session · ${other.toReview}</button>`;
       }
     }
+    // If this session was narrowed to one folder, offer the remaining cards
+    // from the other subjects/folders of the same Morning/Evening type.
+    let moreFolders = '';
+    if ((this.kind === 'morning' || this.kind === 'evening') && this.scopeDeckId) {
+      const remaining = this._planIdsFor(null, this.includeAll);
+      if (remaining.length) {
+        moreFolders = `<button type="button" class="btn btn-secondary btn-lg" data-session-action="study-more">${icon('folder', '', 19)} Other folders · ${pluralize(remaining.length, 'card')}</button>`;
+      }
+    }
     const exitLabel = this._returnTab === 'home' ? 'Back to home' : this._returnTab === 'decks' ? 'Back to decks' : this._returnTab === 'plan' ? 'Back to plan' : 'Done';
 
     this.root.innerHTML = `
@@ -632,7 +841,7 @@ export class SessionController {
           <div class="session-finish__burst" aria-hidden="true">${icon('circleCheck', '', 44)}</div>
           <p class="session-special__kicker">${escapeHtml(this.title)} complete</p>
           <h2 class="session-special__title">All done — nice work.</h2>
-          <p class="session-special__text">${total === 1 ? 'Your card is' : 'Your cards are'} scheduled. Come back when the next review is due${ratings.red ? ' — Red cards are queued for Evening' : ''}.</p>
+          <p class="session-special__text">${total === 1 ? 'Your card is' : 'Your cards are'} scheduled. Come back when the next review is due${ratings.red ? ' — Red cards wait for the next Morning Session' : ''}.</p>
           <div class="finish-stats" aria-label="Session summary">
             <div class="finish-stat"><strong>${total}</strong><span>${total === 1 ? 'Card' : 'Cards'}</span></div>
             <div class="finish-stat"><strong>${totalRatings}</strong><span>${totalRatings === 1 ? 'Rating' : 'Ratings'}</span></div>
@@ -641,6 +850,7 @@ export class SessionController {
           </div>
           <div class="session-special__actions">
             <button type="button" class="btn btn-primary btn-lg" data-session-action="exit" data-session-primary>${icon('check', '', 19)} ${escapeHtml(exitLabel)}</button>
+            ${moreFolders}
             ${otherButton}
           </div>
         </div>
@@ -661,8 +871,13 @@ export class SessionController {
         if (this.flipped && !this.busy && !actionEl.disabled) this.rate(actionEl.dataset.rating);
         return;
       }
+      if (action === 'folders') { this.openFolders(); return; }
       if (action === 'study-ahead') {
         this.app.startSession({ ...this.opts, includeAll: true });
+        return;
+      }
+      if (action === 'study-more') {
+        this.restart({ scopeDeckId: null });
         return;
       }
       if (action === 'start-other') {
@@ -691,6 +906,8 @@ export class SessionController {
 
   _onKeyDown(event) {
     if (!this.active) return;
+    // A modal above the session (Folders & shuffle, confirm, etc.) owns the keyboard.
+    if (document.body.classList.contains('modal-open')) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target;
     const typing = target && target.closest && target.closest('input, textarea, select, [contenteditable="true"]');
@@ -699,6 +916,12 @@ export class SessionController {
     if (event.key === 'Escape') {
       event.preventDefault();
       this.exit();
+      return;
+    }
+
+    if ((event.key === 'f' || event.key === 'F') && this.mode === 'cards' && !this.busy) {
+      event.preventDefault();
+      this.openFolders();
       return;
     }
 

@@ -2,7 +2,7 @@
  * scheduler.js — Lumen's adaptive, four-color spaced repetition scheduler.
  *
  * Ratings (worst → best):
- *   red     Complete blank / Forgot   → no interval growth; pushed to an Evening session
+ *   red     Complete blank / Forgot   → no interval growth; retried next Morning
  *   orange  Hard / Barely knew it     → first interval 1 day
  *   yellow  Almost / Minor error      → first interval 2 days
  *   green   Perfect / Recalled fully  → first interval 4 days
@@ -20,13 +20,11 @@
  *   red −0.20 · orange −0.12 · yellow ±0 · green +0.08   (clamped to 1.30–3.00)
  *
  * Red is special and strict:
- *   • Red during a Morning Session  → Evening queue, same day     ("Tonight")
- *   • Red during an Evening Session → Evening queue, next day     ("Tomorrow evening")
- *   • Red during a deck / custom session → behaves like Evening when the
- *     review happens at/after 17:00 local time, otherwise like Morning.
- * The card is stored with pendingQueue = 'evening' and due = target day. Queue
- * sessions respect that reservation; no Red card is re-inserted into the
- * session it was just rated in.
+ *   • Red in ANY session (Morning, Evening, deck/custom) → next morning.
+ *     It is stored with pendingQueue = 'morning', interval = 0 and
+ *     due = tomorrow. It never enters Evening: Evening only reviews cards
+ *     already known (Orange, Yellow or Green, interval > 0).
+ *   • No Red card is re-inserted into the session it was just rated in.
  *
  * Every rating function is pure. Date logic uses local calendar days
  * ("YYYY-MM-DD") so 11pm and 7am behave the way a student expects.
@@ -54,9 +52,6 @@ export const GREEN_STREAK_CAP = 4;
 export const ORANGE_MIN_GROWTH = 1.15;
 export const ORANGE_EASE_GROWTH = 0.55;
 export const YELLOW_EASE_GROWTH = 0.85;
-
-/** Deck/custom sessions count as "evening-style" from 17:00 local time for Red pushes. */
-export const EVENING_START_HOUR = 17;
 
 /** Legacy names from v1 of the app (kept only so old local data/backups migrate cleanly). */
 export const LEGACY_RATING_MAP = { again: 'red', hard: 'orange', good: 'yellow', easy: 'green' };
@@ -116,7 +111,7 @@ export function newSrs(today = dayKey()) {
     reviews: 0, // lifetime ratings (0 => brand-new card)
     lapses: 0, // Red count
     greenStreak: 0, // consecutive Greens (drives the streak bonus)
-    pendingQueue: null, // 'evening' when a Red pushed the card to an Evening session
+    pendingQueue: null, // 'morning' while a Red rating waits for its next-morning retry
     lastReview: null,
     lastRating: null,
     updatedAt: 0, // epoch ms of the last schedule change (used by cloud sync merging)
@@ -157,11 +152,7 @@ export function normalizeTuning(tuning) {
   };
 }
 
-/** 'morning' | 'evening' for Red's target. Queue sessions are explicit; decks use local time. */
-export function resolveSessionMode(sessionKind, now = new Date()) {
-  if (sessionKind === 'morning' || sessionKind === 'evening') return sessionKind;
-  return now.getHours() >= EVENING_START_HOUR ? 'evening' : 'morning';
-}
+/** @deprecated Red now always targets the next Morning; kept for API compatibility. */
 
 /* ------------------------------- transitions ------------------------------ */
 
@@ -172,8 +163,7 @@ export function resolveSessionMode(sessionKind, now = new Date()) {
  * @param {'red'|'orange'|'yellow'|'green'} rating
  * @param {object} [context]
  * @param {string} [context.today]         Day key of the review (defaults to dayKey(now))
- * @param {Date}   [context.now]           Clock for deck-session Red cutoff
- * @param {'morning'|'evening'|'decks'} [context.sessionKind='decks']
+ * @param {Date}   [context.now]           Clock of the review (Red is always due tomorrow)
  * @param {{easeMultiplier?:number,maxInterval?:number}} [context.tuning]
  * @returns {object} next SRS state
  */
@@ -183,7 +173,6 @@ export function simulateReview(srs, rating, context = {}) {
 
   const now = context.now instanceof Date ? context.now : new Date();
   const today = isValidDayKey(context.today) ? context.today : dayKey(now);
-  const sessionKind = context.sessionKind || 'decks';
   const tuning = normalizeTuning(context.tuning);
   const base = srs ? { ...newSrs(today), ...srs } : newSrs(today);
 
@@ -194,20 +183,18 @@ export function simulateReview(srs, rating, context = {}) {
   const prevLapses = Math.max(0, Number(base.lapses) || 0);
   const prevGreenStreak = Math.max(0, Number(base.greenStreak) || 0);
 
-  /* ---- Red: reset + strict Evening-session push ---- */
+  /* ---- Red: reset + strict next-morning retry ---- */
   if (safeRating === 'red') {
-    const mode = resolveSessionMode(sessionKind, now);
-    const targetDay = mode === 'morning' ? today : addDays(today, 1);
     return {
       ...base,
-      due: targetDay,
+      due: addDays(today, 1), // next morning (never tonight's Evening)
       interval: 0,
       ease: round2(Math.max(MIN_EASE, prevEase + EASE_DELTA.red)),
       reps: 0,
       reviews: prevReviews + 1,
       lapses: prevLapses + 1,
       greenStreak: 0,
-      pendingQueue: 'evening',
+      pendingQueue: 'morning',
       lastReview: today,
       lastRating: 'red',
       updatedAt: now.getTime(),
@@ -294,7 +281,7 @@ export function seedToSrs(seed, today = dayKey()) {
 
 /** Compact interval label for buttons: "1 day", "12 days", "2.4 mo", "1.3 yr". */
 export function formatInterval(days, rating = null) {
-  if (rating === 'red') return 'Tonight'; // callers showing Red should use previewIntervals() for context
+  if (rating === 'red') return 'Tomorrow morning';
   const d = Math.max(1, Math.round(Number(days) || 1));
   if (d === 1) return '1 day';
   if (d < 30) return `${d} days`;
@@ -316,42 +303,34 @@ export function formatIntervalLong(days) {
 
 /**
  * Labels for all four buttons, computed from the card's live SRS and tuning.
- * Red shows the exact session target: "Tonight" or "Tomorrow evening".
+ * Red always shows "Tomorrow morning" (next Morning Session retry).
  */
 export function previewIntervals(srs, context = {}) {
   const now = context.now instanceof Date ? context.now : new Date();
   const today = isValidDayKey(context.today) ? context.today : dayKey(now);
-  const baseCtx = {
-    today,
-    now,
-    sessionKind: context.sessionKind || 'decks',
-    tuning: normalizeTuning(context.tuning),
-  };
+  const baseCtx = { today, now, tuning: normalizeTuning(context.tuning) };
   const out = {};
   for (const rating of RATINGS) {
     const next = simulateReview(srs, rating, baseCtx);
-    if (rating === 'red') {
-      out.red = next.due === today ? 'Tonight' : 'Tomorrow evening';
-    } else {
-      out[rating] = formatInterval(next.interval, rating);
-    }
+    out[rating] = rating === 'red' ? 'Tomorrow morning' : formatInterval(next.interval, rating);
   }
   return out;
 }
 
-/** "New" / "Due" / "Evening push" / "in 4d" for compact card lists. */
+/** "New" / "Due" / "Red retry" / "in 4d" for compact card lists. */
 export function dueStatus(card, today = dayKey()) {
+  const redRetry = card?.srs && (card.srs.pendingQueue === 'morning' || card.srs.lastRating === 'red');
   if (isNew(card)) return { kind: 'new', label: 'New', days: null };
   if (isDue(card, today)) {
     const overdue = daysBetween(card.srs.due, today);
-    if (card.srs.pendingQueue === 'evening') {
-      return { kind: 'due', label: overdue > 0 ? `Evening push (${overdue}d late)` : 'Pushed to Evening', days: 0 };
+    if (redRetry) {
+      return { kind: 'due', label: overdue > 0 ? `Red retry (${overdue}d late)` : 'Red retry today', days: 0 };
     }
     return { kind: 'due', label: overdue > 0 ? `Due (${overdue}d late)` : 'Due today', days: 0 };
   }
   const away = daysBetween(today, card.srs.due);
-  if (card.srs.pendingQueue === 'evening') {
-    return { kind: 'later', label: away === 1 ? 'Evening push · tomorrow' : `Evening push · in ${away}d`, days: away };
+  if (redRetry) {
+    return { kind: 'later', label: away === 1 ? 'Red retry · tomorrow' : `Red retry · in ${away}d`, days: away };
   }
   return { kind: 'later', label: away === 1 ? 'Due tomorrow' : `Due in ${away}d`, days: away };
 }

@@ -190,7 +190,7 @@ export function renderCloudSyncPanel(app = {}) {
         <div class="panel-head">
           <div>
             <h2 id="set-cloud">Cloud sync</h2>
-            <p>Keep cards, progress, queues and deck tuning aligned between your PC and phone through one private GitHub repository.</p>
+            <p>Keep cards, progress and deck tuning aligned between your PC and phone through one private GitHub repository.</p>
           </div>
         </div>
         ${errorHtml}
@@ -255,7 +255,7 @@ export function renderCloudSyncPanel(app = {}) {
       <div class="panel-head panel-head--row">
         <div>
           <h2 id="set-cloud">Cloud sync</h2>
-          <p>Cards, progress, queues and tuning stay aligned across your devices through your private GitHub repository.</p>
+          <p>Cards, progress, Morning/Evening stage and tuning stay aligned across your devices through your private GitHub repository.</p>
         </div>
         <span class="cloud-badge cloud-badge--${tone}">${badgeIcon}<span>${badgeLabel}</span></span>
       </div>
@@ -326,8 +326,8 @@ export function renderSettings(app = {}) {
           <ul class="tips-list">
             <li><span class="tips-list__icon">${icon('rotateCcw', '', 18)}</span><div><strong>Tap to flip</strong><p>Tap anywhere on the card to reveal the answer; tap again to see the question.</p></div></li>
             <li><span class="tips-list__icon">${icon('arrowLeft', '', 18)}</span><div><strong>Swipe or tap a color</strong><p>Swipe left for <b>Red</b>, right for <b>Yellow</b>, down for <b>Orange</b>, up for <b>Green</b> — or tap the four buttons. Vertical swipes work when the answer fits on screen; swipe sideways or use buttons on long answers.</p></div></li>
-            <li><span class="tips-list__icon">${icon('clock', '', 18)}</span><div><strong>What each color does</strong><p><b>Red</b> (complete blank) resets the card and pushes it to Evening — tonight from Morning, tomorrow evening from Evening. <b>Orange</b> (1 day), <b>Yellow</b> (2 days), and <b>Green</b> (4 days) start from those seeds, then grow from the card’s ease and its deck’s tuning. Repeated Greens grow faster.</p></div></li>
-            <li><span class="tips-list__icon">${icon('sliders', '', 18)}</span><div><strong>Red always reaches Evening</strong><p>Even if a card’s deck is not assigned to Evening, a Red rating puts it in the Evening queue for its target day. Once you rate it again, the push is cleared.</p></div></li>
+            <li><span class="tips-list__icon">${icon('clock', '', 18)}</span><div><strong>What each color does</strong><p><b>Red</b> (complete blank) resets the card and schedules it for the <b>next Morning Session</b> — never Evening. <b>Orange</b> (1 day), <b>Yellow</b> (2 days), and <b>Green</b> (4 days) make the card <em>known</em>; its later reviews happen in the Evening when due, growing from ease, streak and deck tuning.</p></div></li>
+            <li><span class="tips-list__icon">${icon('folder', '', 18)}</span><div><strong>One deck, two smart sessions</strong><p><b>Morning</b> teaches new cards and retries Red ones. <b>Evening</b> reviews only known cards (Orange, Yellow, Green) that are due. Inside a session, tap the folder button at the top right (or press <b>F</b>) to choose a subject/sub-folder or turn on <b>Shuffle within each subject</b>; two subjects are never mixed.</p></div></li>
           </ul>
         </section>
 
@@ -411,7 +411,7 @@ export async function handleBackupFile(app, file) {
   const when = check.exportedAt ? formatShortDate(check.exportedAt) : '';
   const ok = await confirmDialog({
     title: 'Restore this backup?',
-    message: `Replace everything in Lumen with this backup (${pluralize(check.cardCount, 'card')}, ${pluralize(check.sourceCount, 'source')}${when ? `, exported ${when}` : ''})? Your current cards, queues, tuning, and progress will be overwritten.`,
+    message: `Replace everything in Lumen with this backup (${pluralize(check.cardCount, 'card')}, ${pluralize(check.sourceCount, 'source')}${when ? `, exported ${when}` : ''})? Your current cards, deck tuning, and progress will be overwritten.`,
     confirmLabel: 'Restore backup',
     tone: 'danger',
     iconName: 'upload',

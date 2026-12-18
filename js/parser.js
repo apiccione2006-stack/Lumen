@@ -361,13 +361,13 @@ Which tag prefix marks an Obsidian deck?
 ?
 A tag beginning with \`#flashcards/\`, for example \`#flashcards/Biology/Cells\`.
 
-What happens when you rate a card **Red** during the Morning Session?
+What happens when you rate a card **Red**?
 ?
-It leaves Morning and is pushed to **tonight’s Evening Session** for a same-day second pass. Red during Evening pushes the card to tomorrow evening instead.
+It leaves the current session and is scheduled for the **next Morning Session**. Red never goes to Evening: Evening only reviews cards you already know (Orange, Yellow, Green).
 
 What are the starting intervals for Orange, Yellow, and Green?
 ?
-**1 day**, **2 days**, and **4 days**. After that, each card’s interval grows from its ease factor and consecutive Greens — and from the tuning you set for its deck.`;
+**1 day**, **2 days**, and **4 days**, after which the card is known and reviewed in Evening when due. Intervals then grow from its ease factor and consecutive Greens — and from the tuning you set for its deck.`;
 
   return parseSource({
     text: markdown,

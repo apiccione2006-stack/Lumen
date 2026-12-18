@@ -6,20 +6,31 @@ import * as store from '../store.js';
 import { icon, brandMark } from '../icons.js';
 import { escapeHtml, formatLongDate, greetingForHour, hashString } from '../utils.js';
 
-function quickCard({ queue, summary }) {
+function quickCard({ queue, summary, totalCards }) {
   const isMorning = queue === 'morning';
-  const hasPlan = summary.total > 0;
   const toReview = summary.toReview;
-  const unit = toReview === 1 ? 'card to review' : 'cards to review';
+
+  let unit;
+  if (isMorning) unit = toReview === 1 ? 'card to learn or retry' : 'cards to learn or retry';
+  else unit = toReview === 1 ? 'known card to review' : 'known cards to review';
 
   let detail;
-  if (!hasPlan) detail = 'Nothing planned yet';
-  else if (toReview === 0) detail = `All caught up · ${summary.total} in this queue`;
-  else detail = `${summary.due} due · ${summary.new} new${summary.pushed ? ` · ${summary.pushed} pushed by Red` : ''}`;
+  if (!totalCards) detail = isMorning ? 'New cards & Red retries' : 'Known cards due for review';
+  else if (!summary.total) detail = isMorning ? 'No new or Red cards right now' : 'No known cards yet';
+  else if (toReview === 0) {
+    detail = isMorning
+      ? `No new cards or Red retries due · ${summary.total} later`
+      : `All caught up · ${summary.total} known cards`;
+  } else if (isMorning) {
+    const parts = [];
+    if (summary.new) parts.push(`${summary.new} new`);
+    if (summary.due) parts.push(`${summary.due} Red to retry`);
+    detail = parts.join(' · ');
+  } else {
+    detail = `${summary.due} due · ${summary.total} known cards`;
+  }
 
-  const aria = `${isMorning ? 'Morning' : 'Evening'} Session. ${hasPlan
-    ? `${toReview} ${toReview === 1 ? 'card' : 'cards'} to review. ${summary.due} due, ${summary.new} new${summary.pushed ? `, ${summary.pushed} pushed by Red ratings` : ''}.`
-    : 'No decks assigned yet.'} Start now.`;
+  const aria = `${isMorning ? 'Morning' : 'Evening'} Session. ${detail}. Start now.`;
 
   return `
     <button type="button" class="quick-card quick-card--${queue}" data-action="start-queue" data-queue="${queue}" aria-label="${escapeHtml(aria)}">
@@ -64,7 +75,7 @@ function welcomeBlock() {
       <div class="welcome-card__copy">
         <span class="eyebrow">Your Obsidian companion</span>
         <h2 id="welcome-title">Bring your notes.<br>Keep the flow.</h2>
-        <p>Import Markdown notes from Obsidian and Lumen turns <code>?</code> and <code>::</code> cards into a touch-first review app with adaptive 4-color scheduling, Morning &amp; Evening queues, and offline support.</p>
+        <p>Import Markdown notes from Obsidian and Lumen turns <code>?</code> and <code>::</code> cards into a touch-first review app with adaptive 4-color scheduling, smart Morning &amp; Evening sessions, folder grouping, and offline support.</p>
         <div class="welcome-card__actions">
           <button type="button" class="btn btn-primary btn-lg" data-action="open-import">${icon('upload', '', 20)} Import flashcards</button>
           <button type="button" class="btn btn-secondary btn-lg" data-action="load-sample">${icon('sparkles', '', 20)} Try a sample deck</button>
@@ -77,11 +88,11 @@ function welcomeBlock() {
         </div>
         <div class="welcome-step">
           <span class="welcome-step__num">2</span>
-          <div><strong>Plan Morning &amp; Evening</strong><p>Assign whole decks, sub-decks, or single cards to each queue — or paste a quick daily schedule.</p></div>
+          <div><strong>One deck, two smart sessions</strong><p><b>Morning</b> teaches new cards and retries Red ones. <b>Evening</b> reviews only the cards you already know (Orange, Yellow, Green).</p></div>
         </div>
         <div class="welcome-step">
           <span class="welcome-step__num">3</span>
-          <div><strong>Review anywhere</strong><p>Tap to flip, then rate Red, Orange, Yellow, or Green. Red bounces straight to Evening; everything works offline.</p></div>
+          <div><strong>Folders stay grouped</strong><p>Tap to flip, then rate Red, Orange, Yellow, or Green. Subjects are never mixed; open the folder button in a session to pick sub-folders or shuffle inside one subject.</p></div>
         </div>
       </div>
     </section>`;
@@ -100,8 +111,8 @@ export function renderHome() {
 
   let subline;
   if (!totalCards) subline = 'Turn your Obsidian notes into quick daily reviews.';
-  else if (pending > 0) subline = 'Your queues are ready. Pick a session and begin.';
-  else subline = 'Everything in your queues is caught up.';
+  else if (pending > 0) subline = 'Your smart sessions are ready. Pick one and begin.';
+  else subline = 'Everything due is caught up.';
 
   const streakPill = stats.streak > 0
     ? `<span class="streak-pill">${icon('flame', '', 14)} ${stats.streak}-day streak</span>`
@@ -153,8 +164,8 @@ export function renderHome() {
       </header>
 
       <section class="quick-grid" aria-label="Quick launch study sessions">
-        ${quickCard({ queue: 'morning', summary: morning })}
-        ${quickCard({ queue: 'evening', summary: evening })}
+        ${quickCard({ queue: 'morning', summary: morning, totalCards })}
+        ${quickCard({ queue: 'evening', summary: evening, totalCards })}
       </section>
 
       ${dashboard}

@@ -33,36 +33,51 @@ To try it immediately, tap **Try a sample deck** on the Home screen, or choose *
   - Q/A style — question line(s), a line containing only `?`, then answer line(s); cards are separated by blank lines.
   - Inline style — `Front :: Back`, one card per line.
   - `<!--SR:!2026-12-19,3,250-->` comments are stripped. If **Use existing SR schedule comments** is on, *new* cards inherit that due date, interval and ease from Obsidian. Cards already in Lumen always keep their in-app progress.
-- **Re-importing is safe:** card IDs are stable hashes of source + content, so unchanged cards keep their scheduling; edited/new cards are added and removed cards disappear from queues.
+- **Re-importing is safe:** card IDs are stable hashes of source + content, so unchanged cards keep their scheduling; edited/new cards are added and removed cards disappear from sessions and sync propagate the deletion.
 - **Rendering:** Markdown formatting, lists (nested too), tables, blockquotes, fenced code, `[[wikilinks]]` (non-clickable), `![[attachments]]` (shown as chips — attachments are not imported), `$…$`, `$$…$$`, `\(...\)`, `\[...\]` via a **local KaTeX bundle**, and sanitized inline `<svg>` diagrams. Raw HTML is escaped and KaTeX runs with `trust:false`.
 - **Bundle size:** KaTeX is vendored under `vendor/katex/` (MIT licence included) with WOFF2 fonts only, so formulas render offline with zero third-party requests.
 
-### Deck tree, queues and review sessions
-- **Decks tab:** expandable/collapsible tree with **Due / New / Total** counts per deck and sub-deck. Tap a play button to review one deck, or use **Select** to combine any decks/sub-decks.
-- **Home:** two large quick-launch cards — **Morning Session** (warm amber) and **Evening Session** (calm indigo). One tap launches exactly that queue; there are no extra setup screens.
-- **Plan tab:** assign whole decks, sub-decks, or individual cards to Morning or Evening. Deck checkboxes are tri-state (checked / partial / unchecked). Individual cards are searchable. A quick JSON/text schedule importer replaces both queues at once.
-- **Session screen:** minimal top progress bar, 3D card flip, tap anywhere to flip (real links stay clickable), four thumb-friendly color buttons with live previews, swipe gestures, keyboard support, summary screen.
+### Smart single-deck sessions (v1.2)
+- **One shared library:** Morning and Evening both read the same cards. There is no manual “assign this deck to Morning, that deck to Evening” step; every card lives in the unified single deck.
+- **Algorithmic routing by knowledge state:**
+  - **Morning Session** → **new cards** + cards **not known yet** (cards rated Red, and seeded learning cards with interval 0) once due.
+  - **Evening Session** → **only known cards** (history of Orange, Yellow or Green; `interval > 0`) once due. No new cards and no Red cards ever enter Evening.
+  - A card rated Orange/Yellow/Green for the first time in Morning becomes known and moves to future Evening reviews when due. A card rated Red — in Morning, Evening or a deck review — becomes unknown again, leaves the session, and is scheduled for the **next Morning Session**.
+  - Morning and Evening pools are disjoint, so a card is never counted or reviewed in both on the same day.
+- **Home:** two large quick-launch cards — **Morning Session** (warm amber) and **Evening Session** (calm indigo). One tap launches that session immediately.
+- **Plan tab:** daily overview of the unified deck: Morning pool (new + Red retries) and Evening pool (known cards due), quick starts per subject, and the default **Shuffle inside each subject** switch.
+- **Decks tab:** expandable/collapsible tree with **Due / New / Total** counts per deck and sub-deck. Tap a play button to review one deck, or use **Select** to combine several. A deck/custom review includes all currently available/new cards of the selection and follows the same rules (Red → next Morning, grouped by subject).
+- **Session screen:** minimal top progress bar with a **folder button** (top right, `F` on keyboard), 3D card flip, four thumb-friendly color buttons with live previews, swipe gestures, keyboard support, summary screen.
   - Tap = flip. Tap again = back to question.
   - Swipe **left = Red**, **right = Yellow**, **down = Orange**, **up = Green**. Vertical swipes are automatically disabled on long answers so reading/scrolling wins; sideways swipes and buttons still work.
-  - Keyboard: `Space` / `Enter` flip, `1–4` or arrow keys rate, `Esc` exits.
-- **Empty/caught-up states:** sessions include due and new cards. If a queue exists but nothing is due, you can choose **Study N cards ahead**.
+  - Keyboard: `Space` / `Enter` flip, `F` opens Folders & shuffle, `1–4` or arrow keys rate, `Esc` exits.
+- **Empty/caught-up states:** if nothing is currently due for that session, the screen says why (e.g., “No known cards due tonight”) and offers **Study N cards ahead** when future cards exist for that stage.
+
+### Folders, sub-folders and shuffle inside a session
+- **Subjects are never mixed.** Every session (Morning, Evening, deck or combined review) is split into contiguous subject blocks: all available cards of subject A, then all of subject B, and so on. Two subjects are never interleaved.
+- **Folder button (top right of every card session):** opens the **Folders & shuffle** sheet with the full course → sub-folder tree and remaining counts for the current session.
+  - Choose **All subjects** (default: subject blocks one after another) or select one **subject** or **sub-folder** to study only that part. Empty folders for this session are disabled.
+  - **Shuffle within each subject:** randomises card order *inside* each subject block only; subject order and subject boundaries stay intact. The switch can be changed from the sheet, and Plan has the same default toggle. The choice is saved per device in `localStorage` (`lumen-session-prefs-v1`).
+  - Applying a folder scope or shuffle change restarts the current session with the remaining eligible cards (already-rated cards keep their new schedule).
+  - If you finish a scoped session, **Other folders · N cards** continues with the remaining subjects of the same Morning/Evening session.
+- The header subtitle always shows the current subject · sub-folder while reviewing, and each card keeps its folder pill.
 
 ### Custom four-color scheduler (v2)
 | Button | Meaning | Seed interval on a new/reset card | Preview examples |
 |---|---|---|---|
-| 🔴 **Red — Forgot** (Complete blank) | Remembered nothing | **No interval** — pushed to Evening (see rules below) | `Tonight`, `Tomorrow evening` |
-| 🟠 **Orange — Hard** (Barely knew it) | Only a tiny part / struggled | **+1 day** | `1 day` |
-| 🟡 **Yellow — Almost** (Minor error) | Missed a detail, formula or phrasing | **+2 days** | `2 days` |
-| 🟢 **Green — Perfect** | Recalled completely and accurately | **+4 days** | `4 days` |
+| 🔴 **Red — Forgot** (Complete blank) | Remembered nothing | **No interval** — retried in the next Morning Session, never Evening | `Tomorrow morning` |
+| 🟠 **Orange — Hard** (Barely knew it) | Only a tiny part / struggled | **+1 day** → card becomes known | `1 day` |
+| 🟡 **Yellow — Almost** (Minor error) | Missed a detail, formula or phrasing | **+2 days** → card becomes known | `2 days` |
+| 🟢 **Green — Perfect** | Recalled completely and accurately | **+4 days** → card becomes known | `4 days` |
 
 After the first successful review, intervals evolve from each card's ease and consecutive Greens, and from per-deck tuning. See [Scheduler details](#scheduler-details) below.
 
-**Red rules (strict):**
-- Red in a **Morning Session** → pushed to **today's Evening Session** (`Tonight`). The card is removed from Morning immediately and does not reappear in that session.
-- Red in an **Evening Session** → pushed to **tomorrow's Evening Session** (`Tomorrow evening`).
-- In a **deck/combined session**, Red behaves like Morning before **17:00 local time** (`Tonight`) and like Evening at/after 17:00 (`Tomorrow evening`). Change `EVENING_START_HOUR` in `js/scheduler.js` to taste.
-- A Red push works **even if the card's deck is not assigned to Evening**: the card is reserved in `card.srs.pendingQueue = 'evening'` with `due = target day`. This layer is separate from your regular queue plan, so it lasts only until the card is reviewed again.
-- Once you rate that card again (Orange/Yellow/Green), the Evening reservation is cleared and its schedule restarts from `1 / 2 / 4` days. Rating it Red again in Evening schedules it for the next Evening.
+**Red rules (strict, v1.2):**
+- Red in **any** session (Morning, Evening, deck or combined review) → `pendingQueue = 'morning'`, `due = tomorrow`, `interval = 0`, `lastRating = 'red'`. Preview: **`Tomorrow morning`**.
+- The card leaves the current session immediately and never re-enters it; it never goes to Evening.
+- The next Morning Session retries it when due. Rating it Orange/Yellow/Green then clears the retry, restarts from `1 / 2 / 4` days and makes the card known for future Evening reviews.
+- Red cards are retried even if the user did not touch any manual plan; no assignment step exists.
+- Data from older versions (`pendingQueue = 'evening'`) is migrated on load: Red cards with a due date today or earlier move to **tomorrow morning**.
 
 ### Deck tuning
 **Settings → Scheduling by deck** lets you adjust two things per subject or sub-deck:
@@ -88,7 +103,7 @@ Example sequences for repeated Green ratings:
    - **Repository access:** Only select repositories → `lumen-sync`.
    - **Permissions:** Contents → **Read and write** (Metadata read-only is added automatically).
    - Generate and copy the token (`github_pat_…`).
-3. In **Lumen → Settings → Cloud sync** paste the token and `your-username/lumen-sync` (branch `main`), then tap **Connect & sync**. The first device uploads its cards, progress, queues and tuning.
+3. In **Lumen → Settings → Cloud sync** paste the token and `your-username/lumen-sync` (branch `main`), then tap **Connect & sync**. The first device uploads its cards, progress, stage membership (new/Red vs known) and deck tuning.
 4. On the other device install/open the same Lumen URL, open **Settings → Cloud sync**, and enter the **same token and repository**. It downloads everything on connect automatically. The same token can be used on both devices.
 5. From then on, sync is automatic: shortly after every change (about 2 seconds debounce), at app launch, when returning to the app, and when the device comes back online. **Sync now** forces an immediate pass; **Disconnect** removes the token/config from that device only and leaves the private repository untouched.
 
@@ -98,7 +113,7 @@ Sync is not “newest file overwrites everything”. Every pass fetches GitHub, 
 - **Per-card progress:** each rating stamps `card.srs.updatedAt`; when both devices changed the same card offline, the newer rating wins. Legacy cards without a stamp fall back to the one with more reviews.
 - **New/deleted cards:** cards are unioned by stable id. Re-importing a changed note records **tombstones** for removed cards/sources, so deletions propagate instead of being resurrected by the other device. Importing a card again after a delete gets a newer `createdAt` and survives old tombstones.
 - **Global reset:** **Delete all data** records `meta.libraryResetAt` and tombstones, so older remote cards are dropped while cards imported afterwards survive; **Reset progress** stamps every card's SRS and `meta.progressResetAt`, so old remote progress/log entries do not undo the reset.
-- **Queues, deck tuning, theme, library:** each domain has its own timestamp (`meta.schedule`, `meta.tuning`, `meta.theme`, `meta.library`). A burst of phone ratings does **not** overwrite a PC queue/tuning change, and vice versa. Schedule/deck ids from the merged result are normalized by the store.
+- **Deck tuning, theme, library (and legacy schedule data):** each domain has its own timestamp (`meta.tuning`, `meta.theme`, `meta.library`, `meta.schedule`). A burst of phone ratings does **not** overwrite a PC tuning/library change, and vice versa. Schedule/deck ids from the merged result are normalized by the store. The session shuffle preference is per-device (`localStorage`) and is not synced.
 - **Review log:** union of entries newer than the latest reset, sorted by time and capped at 5,000.
 - **Conflict handling:** uploads send the known file `sha`; if another device saved first GitHub returns `409`, and Lumen refetches, re-merges and retries (up to 3 attempts).
 - **Local safety:** if the user rates/edits while a network request is in flight, the merged state is not applied over the newer local state; a follow-up pass is queued instead.
@@ -116,17 +131,19 @@ Sync is not “newest file overwrites everything”. Every pass fetches GitHub, 
 The scheduler lives in **`js/scheduler.js`** and is pure and easy to test (`simulateReview(srs, rating, context)`).
 
 ### State on each card
-`card.srs` stores: `due` (local `YYYY-MM-DD`), `interval` (days, `0` = new/reset), `ease` (stability/growth multiplier, starts at `2.5`), `reps` (consecutive non-Red reviews), `reviews` (lifetime ratings; `0` = new), `lapses` (Red count), `greenStreak` (consecutive Greens), `pendingQueue` (`'evening'` for a Red push, else `null`), `lastReview`, `lastRating`.
+`card.srs` stores: `due` (local `YYYY-MM-DD`), `interval` (days, `0` = new/not known/reset), `ease` (stability/growth multiplier, starts at `2.5`), `reps` (consecutive non-Red reviews), `reviews` (lifetime ratings; `0` = new), `lapses` (Red count), `greenStreak` (consecutive Greens), `pendingQueue` (`'morning'` while a Red waits for its next-morning retry, else `null`), `lastReview`, `lastRating`, `updatedAt` (sync stamp).
+
+**Known vs not known** (`store.isKnownCard`): known = `reviews > 0`, `interval > 0`, `lastRating !== 'red'`, `pendingQueue !== 'morning'`. Everything else is Morning-stage.
 
 ### Ease updates
 Ease is clamped to **1.30–3.00**:
 
 | Rating | Ease change | Green streak | Pending queue |
 |---|---|---|---|
-| Red | `−0.20` | reset to 0 | set to `'evening'` |
-| Orange | `−0.12` | reset to 0 | cleared |
-| Yellow | `0` | reset to 0 | cleared |
-| Green | `+0.08` | `+1` | cleared |
+| Red | `−0.20` | reset to 0 | set to `'morning'` (due tomorrow) |
+| Orange | `−0.12` | reset to 0 | cleared → card known |
+| Yellow | `0` | reset to 0 | cleared → card known |
+| Green | `+0.08` | `+1` | cleared → card known |
 
 ### Interval transition
 For a brand-new card or a card reset by Red (`interval <= 0`):
@@ -147,15 +164,17 @@ The `I + 1` floor means even heavily slowed decks still advance at least one day
 This is deliberately a blend of familiar methods:
 - **SM-2:** multiplicative interval growth and an ease factor adjusted by performance.
 - **FSRS-style stability:** the interval acts as memory stability; ease rises on easy successes and falls on lapses, and ratings map to distinct growth speeds.
-- **Leitner-like reset:** Red resets the box (`interval = 0`, streak = 0) and schedules a same-day-or-next-day Evening re-check.
+- **Leitner-like reset:** Red resets the box (`interval = 0`, streak = 0) and schedules a **next-morning** retry; it never enters Evening.
 
-### Morning / Evening push semantics
-`getQueueSession(queue)` in `js/store.js` layers Red pushes over the regular plan:
+### Morning / Evening routing semantics (v1.2)
+`getQueueSession(queue, {includeAll, scopeDeckId})` and `getDecksSession(deckIds, {includeAll, scopeDeckId})` in `js/store.js` read the unified library directly (the legacy `schedule` state is no longer used for sessions):
 
-- **Evening queue:** includes its regular decks/cards **plus** any card with `pendingQueue === 'evening'` once its target day has arrived (`due <= today`). If its deck is not assigned to Evening, the Plan view labels it **“Pushed by Red”** and the Home Evening card counts it under “pushed by Red”.
-- **Morning queue:** excludes every card with `pendingQueue === 'evening'`. So a Red card reviewed in the Morning Session is never counted or launched again in the same morning queue.
-- Pending cards for tomorrow are not pulled into tonight's Evening session early; they wait for their target day.
-- A standalone deck/combined review still sees all due cards in the chosen decks (including a Red card due today, if you deliberately open that deck before Evening). Rating it with any color clears the reservation.
+- **Morning members:** every card where `isKnownCard(card)` is false — new (`reviews === 0`), Red retries (`lastRating === 'red'` / `pendingQueue === 'morning'`), and seeded interval-0 learning cards. New cards are always available; non-new members become available when `due <= today`.
+- **Evening members:** every card where `isKnownCard(card)` is true (`reviews > 0`, `interval > 0`, not Red / not pending morning). Available when `due <= today`.
+- **Red:** `simulateReview(..., 'red')` always sets `due = tomorrow`, `pendingQueue = 'morning'`, `interval = 0`, `reps = 0`, `greenStreak = 0`, lowers ease by 0.20. It leaves the current session. It becomes available in the next Morning when tomorrow arrives; `includeAll` (Study ahead) can show it sooner.
+- **Becoming known:** Orange/Yellow/Green on a new, Red, or interval-0 card applies the seed `1 / 2 / 4` days and clears `pendingQueue`; later reviews happen in Evening once due.
+- **Custom deck review:** union of selected decks, available = new + any non-new due today (Red retries/learning + known due). With `includeAll` it includes future cards. Red still goes to next Morning.
+- **Folder scope:** `scopeDeckId` narrows any of the above to a subject or sub-folder; SessionController then orders the result as contiguous subject blocks and optionally shuffles inside each block.
 
 ### Previews
 `previewIntervals(srs, { today, now, sessionKind, tuning })` runs the same pure transition for all four colors and formats the result. The session screen labels Red by actual target (`Tonight` or `Tomorrow evening`) and the others by interval (`1 day`, `12 days`, `2.4 mo`, `1.2 yr`). Because previews use the live card state, session type, and deck tuning, they update automatically as cards evolve.
@@ -175,24 +194,25 @@ flashcards-pwa/
 │   └── styles.css              Design system, light/dark, Morning/Evening session themes
 ├── js/
 │   ├── main.js                 Boot, tabs, global actions, theme & chrome colour, backups
-│   ├── store.js                State, derived decks, queues, Red pushes, tuning, backup validation
+│   ├── store.js                State, derived decks, known/unknown routing, Red retries, tuning, backup validation
 │   ├── scheduler.js            Pure four-color scheduler, dates, previews
-│   ├── parser.js               Obsidian Markdown parser, sample deck, schedule importer
+│   ├── parser.js               Obsidian Markdown parser, sample deck, legacy schedule helper
+│   ├── sessionPrefs.js         Per-device shuffle preference + Fisher–Yates helper
 │   ├── markdown.js             Safe Markdown + KaTeX + SVG renderer
 │   ├── storage.js              IndexedDB + localStorage fallback with timestamped envelopes
 │   ├── sync.js                 SyncController: GitHub config, debounce, retries, conflict loop
 │   ├── github.js               Contents API client, UTF-8 base64, error mapping, payload envelope
 │   ├── merge.js                Pure per-card/domain/tombstone merge for two devices
 │   ├── ui.js                   Toasts, accessible modal, confirm/alert dialogs
-│   ├── modals.js               Import flashcards + Import schedule controllers
+│   ├── modals.js               Import flashcards controller (+ legacy schedule modal code)
 │   ├── icons.js                Inline SVG icon set and brand mark
 │   ├── utils.js                Formatting, hashing, slug helpers
 │   └── views/
 │       ├── home.js             Dashboard and Morning/Evening quick launch
 │       ├── decks.js            Expandable deck tree and multi-select review
-│       ├── plan.js             Queue planner (decks + searchable individual cards)
+│       ├── plan.js             Smart session overview (Morning new/Red vs Evening known) + shuffle default
 │       ├── settings.js         Appearance, cloud sync, deck tuning, library, backup, reset
-│       └── session.js          Study overlay: flip, previews, swipe/tap/keyboard, summary
+│       └── session.js          Study overlay: subject blocks, folder/shuffle sheet, flip, previews, swipe/tap/keyboard, summary
 ├── vendor/katex/               Local KaTeX 0.16.22 (JS, CSS, WOFF2 fonts, MIT licence)
 ├── icons/                      App icons, maskable icon, Apple touch icon, shortcut icons, SVG
 └── tests/
@@ -203,6 +223,8 @@ flashcards-pwa/
 ### Where state lives
 - **IndexedDB** (`lumen-flashcards` → `kv` → `state`) is primary; **localStorage** (`lumen-state-v1`) is a fallback. Both store `{ savedAt, data }` and the newest copy wins on load.
 - `lumen-theme` in localStorage mirrors the theme for a flash-free first paint.
+- `lumen-session-prefs-v1` in localStorage stores the per-device default `shuffle` preference (inside-session setting; not part of cloud sync).
+- `state.schedule` is retained only for reading old backups/remote states and merge domains; v1.2 sessions ignore it.
 - State version is **2**; older v1 data and backups are migrated (`again/hard/good/easy` → `red/orange/yellow/green`) on load.
 - Card timestamps/sync metadata: each `srs.updatedAt` (last rating), `state.updatedAt` (last local mutation), `state.meta` (`library`, `schedule`, `tuning`, `theme`, `progressResetAt`, `libraryResetAt`) and `state.tombstones` (`cards`, `sources`) are used only by cloud merging; old data defaults them to zero/empty.
 - `reviewLog` stores 5,000 recent reviews for the “Reviewed today” count and streak.
@@ -212,41 +234,8 @@ flashcards-pwa/
 
 ---
 
-## Schedule import
-
-**Plan → Import schedule** replaces both queues. It accepts JSON or plain text. Decks resolve by id, full display path, course, or a unique leaf name. Prefix a single card with `card:` (text) or put its id/front text in `cards` (JSON).
-
-Plain text:
-
-```
-Morning:
-- Analysis II / 04 Partial Derivatives and Differentiability
-- STM / 00 Introduction
-- card: What is entropy?
-
-Evening:
-- Physics II / 02 Gauss
-```
-
-JSON:
-
-```json
-{
-  "morning": {
-    "decks": [
-      "Analysis II / 04 Partial Derivatives and Differentiability",
-      "STM / 00 Introduction"
-    ],
-    "cards": ["What is entropy?"]
-  },
-  "evening": {
-    "decks": ["Physics II / 02 Gauss"],
-    "cards": []
-  }
-}
-```
-
-A queue may also be a plain array (`"evening": ["Physics II"]`). Unknown or ambiguous references are listed before anything is applied; fix them and apply again. The **Use example** buttons fill the box with a valid plan for your current decks.
+## Legacy schedule import
+v1.2 no longer needs a Morning/Evening deck schedule: both sessions read the **same unified deck** and the algorithm routes cards (Morning = new + Red retries; Evening = known due reviews). The **Plan** tab now shows those two pools, per-subject quick starts and the shuffle preference. The old JSON/text schedule parser (`parseScheduleInput` in `js/parser.js`) and its tests remain in the codebase only for backward compatibility; `state.schedule` is ignored by sessions.
 
 ---
 
@@ -269,7 +258,7 @@ Everything is static. Deploy **only the contents of this `flashcards-pwa` folder
    (or `https://<your-username>.github.io/` if you used the `<username>.github.io` repo).
 6. Open that HTTPS URL on your iPhone/iPad and install it (below). All paths and the manifest use relative URLs, so sub-path hosting works, and `.nojekyll` keeps vendor files untouched.
 
-To update later, push the changed files. The service worker is **network-first**, so online launches get fresh files automatically; if you added or removed files in `sw.js`'s precache list, bump `CACHE_NAME` (this cloud-sync release already uses `lumen-shell-v1.1.0` and precaches `merge.js`, `github.js`, `sync.js`). After updating, reload the online app once or twice so the new service worker takes over; existing local data and sync settings are preserved.
+To update later, push the changed files. The service worker is **network-first**, so online launches get fresh files automatically; if you added or removed files in `sw.js`'s precache list, bump `CACHE_NAME` (the v1.2 release uses `lumen-shell-v1.2.0` and precaches `sessionPrefs.js`, `merge.js`, `github.js`, `sync.js`). After updating, reload the online app once or twice so the new service worker takes over; existing local data and sync settings are preserved.
 
 ### Netlify (drag-and-drop or Git)
 - **Fastest:** go to [app.netlify.com/drop](https://app.netlify.com/drop) and drag the `flashcards-pwa` folder onto the page. Netlify gives you an HTTPS URL immediately.
@@ -294,7 +283,7 @@ To update later, push the changed files. The service worker is **network-first**
 5. Launch Lumen from its new Home Screen icon. It opens full screen (standalone), uses the Lumen icon, and should show no Safari address bar.
 6. Do one full launch while online so the service worker can cache the app shell. After that, the Home, Decks, Plan, Settings and study screens work offline; import/plan/review without a connection. On iOS you can also long-press the Lumen icon to use the **Morning** and **Evening** quick actions (PWA shortcuts).
 
-**First run tip:** open the installed app → **Import flashcards** → choose the notes from Files (iCloud Drive/Obsidian folder) or paste Markdown → go to **Plan** to assign Morning/Evening decks → back to **Home** and tap a session. For PC ↔ phone sync, set up **Settings → Cloud sync** (private repository + fine-grained token). Export a backup from **Settings** before clearing Safari data.
+**First run tip:** open the installed app → **Import flashcards** → choose the notes from Files (iCloud Drive/Obsidian folder) or paste Markdown → back to **Home** and tap **Morning Session**: no queue assignment is needed. Morning teaches new cards and retries Red ones; Evening reviews only known cards (Orange/Yellow/Green) when due. Use the folder button in any session (or **Plan**) to choose a subject/sub-folder or enable **Shuffle within each subject**. For PC ↔ phone sync, set up **Settings → Cloud sync** (private repository + fine-grained token). Export a backup from **Settings** before clearing Safari data.
 
 ---
 

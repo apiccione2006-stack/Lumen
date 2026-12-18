@@ -11,9 +11,14 @@
  *   reviewLog:    [{ d: 'YYYY-MM-DD', t: epochMs, r: rating, c: cardId }]
  *
  * Deck IDs are slash-separated slugs: "analysis-ii/04-partial-derivatives".
- * Red ratings use srs.pendingQueue = 'evening' instead of being written into
- * schedule.evening.cards, so a Red push lasts exactly until the card is
- * reviewed again and never permanently changes the user's queue plan.
+ *
+ * v1.2 single-deck routing (see isKnownCard / getQueueSession):
+ *   • Morning = new cards + not-known cards (Red retries / interval 0) when due.
+ *   • Evening = known cards (Orange/Yellow/Green, interval > 0) when due.
+ *   • Red always sets pendingQueue='morning' and due = tomorrow; it never
+ *     enters Evening and never re-enters the session it was rated in.
+ * `schedule` is kept only for reading older state/backups and cloud merges;
+ * sessions no longer require assigning decks to queues.
  *
  * A review log entry is tiny (short keys) and is capped at 5,000 reviews.
  *
@@ -28,7 +33,7 @@
 import {
   DEFAULT_EASE, MIN_EASE, MAX_EASE, DEFAULT_EASE_MULTIPLIER, DEFAULT_MAX_INTERVAL,
   MIN_EASE_MULTIPLIER, MAX_EASE_MULTIPLIER, MIN_MAX_INTERVAL, MAX_MAX_INTERVAL,
-  dayKey, newSrs, isValidDayKey, simulateReview, seedToSrs, isNew, isDue, normalizeRating,
+  dayKey, addDays, newSrs, isValidDayKey, simulateReview, seedToSrs, isNew, isDue, normalizeRating,
 } from './scheduler.js';
 import { clamp, hashString } from './utils.js';
 import { loadPersistedState, queueSave, flushSave } from './storage.js';
@@ -97,7 +102,7 @@ function sanitizeSrs(raw, today) {
     reviews: Math.max(0, Math.round(num(raw.reviews, 0))),
     lapses: Math.max(0, Math.round(num(raw.lapses, 0))),
     greenStreak: Math.max(0, Math.round(num(raw.greenStreak, 0))),
-    pendingQueue: raw.pendingQueue === 'evening' ? 'evening' : null,
+    pendingQueue: raw.pendingQueue === 'morning' ? 'morning' : null,
     lastReview: isValidDayKey(raw.lastReview) ? raw.lastReview : null,
     lastRating: normalizeRating(raw.lastRating),
     updatedAt: Math.max(0, num(raw.updatedAt, 0)), // 0 for data created before cloud sync existed
@@ -156,6 +161,16 @@ function normalizeLoaded(raw) {
     if (!out.deckLabels[deckId] || out.deckLabels[deckId].length !== deckId.split('/').length) {
       out.deckLabels[deckId] = deckId.split('/');
     }
+    const srs = sanitizeSrs(rc.srs, today);
+    // Migration from v1.0/1.1: Red pushes formerly targeted Evening. Under the
+    // v1.2 rules Red always waits for the NEXT morning, so an old pending
+    // evening push moves to tomorrow morning's retry pool.
+    if (rc.srs && rc.srs.pendingQueue === 'evening') {
+      if (srs.lastRating === 'red' || (srs.interval || 0) <= 0) {
+        srs.pendingQueue = 'morning';
+        if (srs.due <= today) srs.due = addDays(today, 1);
+      }
+    }
     out.cards.push({
       id,
       sourceId,
@@ -163,7 +178,7 @@ function normalizeLoaded(raw) {
       front,
       back,
       createdAt: typeof rc.createdAt === 'string' ? rc.createdAt : new Date().toISOString(),
-      srs: sanitizeSrs(rc.srs, today),
+      srs,
     });
   }
 
@@ -771,7 +786,20 @@ export function replaceSchedule(schedule) {
   return { morning: getQueueSummary('morning'), evening: getQueueSummary('evening') };
 }
 
-/* ------------------------------ queue sessions ----------------------------- */
+/* ------------------------- session eligibility ---------------------------- */
+
+/**
+ * A card is "known" once it has been recalled at least once with Orange,
+ * Yellow or Green (interval > 0 and last rating not Red). New cards, Red
+ * cards, cards reset by Red and seeded learning cards with interval 0 are
+ * "not known yet" and belong to Morning.
+ */
+export function isKnownCard(card) {
+  const srs = card?.srs;
+  if (!srs || !srs.reviews) return false;
+  if (srs.lastRating === 'red' || srs.pendingQueue === 'morning') return false;
+  return (Number(srs.interval) || 0) > 0;
+}
 
 function emptyPlan() {
   return {
@@ -780,18 +808,40 @@ function emptyPlan() {
   };
 }
 
-function buildPlanFromMembers(members, today, includeAll, pushedCount = 0) {
+function inScopeDeck(card, scopeDeckId) {
+  return !scopeDeckId || isInDeck(card, scopeDeckId);
+}
+
+function sortBuckets(dueNow, fresh, future) {
+  dueNow.sort((a, b) => a.srs.due.localeCompare(b.srs.due) || a.srs.ease - b.srs.ease || a.id.localeCompare(b.id));
+  fresh.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || a.id.localeCompare(b.id));
+  future.sort((a, b) => a.srs.due.localeCompare(b.srs.due) || a.id.localeCompare(b.id));
+}
+
+/**
+ * Unified single-deck routing (v1.2):
+ *   • Morning = new cards + cards that are not known yet (Red retries and
+ *     seeded interval-0 learning cards) once due.
+ *   • Evening = known cards (Orange / Yellow / Green history) once due.
+ * The two sessions are disjoint; no queue assignment is needed.
+ * `scopeDeckId` optionally narrows to a subject or sub-folder in-session.
+ */
+export function getQueueSession(queue, { includeAll = false, scopeDeckId = null } = {}) {
+  const d = ensureDerived();
+  if (!QUEUES.includes(queue)) return emptyPlan();
+  const today = d.today;
+  const morning = queue === 'morning';
+  const members = state.cards.filter((card) => inScopeDeck(card, scopeDeckId) && (morning ? !isKnownCard(card) : isKnownCard(card)));
+
   const dueNow = [];
   const fresh = [];
   const future = [];
   for (const card of members) {
-    if (isNew(card)) fresh.push(card);
+    if (morning && isNew(card)) fresh.push(card);
     else if (card.srs.due <= today) dueNow.push(card);
     else future.push(card);
   }
-  dueNow.sort((a, b) => a.srs.due.localeCompare(b.srs.due) || a.srs.ease - b.srs.ease || a.id.localeCompare(b.id));
-  fresh.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || a.id.localeCompare(b.id));
-  future.sort((a, b) => a.srs.due.localeCompare(b.srs.due) || a.id.localeCompare(b.id));
+  sortBuckets(dueNow, fresh, future);
   const ordered = includeAll ? [...dueNow, ...fresh, ...future] : [...dueNow, ...fresh];
   return {
     ids: ordered.map((c) => c.id),
@@ -801,54 +851,46 @@ function buildPlanFromMembers(members, today, includeAll, pushedCount = 0) {
     futureCount: future.length,
     availableCount: dueNow.length + fresh.length,
     nextDue: future.length ? future[0].srs.due : null,
-    pushedCount,
+    pushedCount: 0,
   };
 }
 
 /**
- * Cards in a scheduled queue plus what is currently reviewable.
- *
- * Red pushes are layered on top of the regular plan without editing it:
- *   • Evening includes every card with pendingQueue='evening' once its target
- *     day arrives — even if its deck is not assigned to Evening.
- *   • Morning excludes cards reserved for Evening, so a Red card reviewed in
- *     the Morning Session never bounces back into the same morning queue.
+ * Custom review from Decks / multi-select: union of the given decks (sub-decks
+ * included, no duplicates) and all cards currently available in either stage
+ * (new + Red retries + known cards due today). `includeAll` adds future cards.
  */
-export function getQueueSession(queue, { includeAll = false } = {}) {
-  const d = ensureDerived();
-  if (!QUEUES.includes(queue)) return emptyPlan();
-  const today = d.today;
-  const q = state.schedule[queue];
-  const cardSet = new Set(q.cards);
-  const members = [];
-  let pushedCount = 0;
-
-  for (const card of state.cards) {
-    const regular = cardSet.has(card.id) || q.decks.some((deckId) => isInDeck(card, deckId));
-    const pending = card.srs?.pendingQueue;
-    if (queue === 'evening') {
-      const forced = pending === 'evening' && card.srs.reviews > 0 && card.srs.due <= today;
-      if (forced) pushedCount += 1;
-      if (regular || forced) members.push(card);
-    } else {
-      if (pending === 'evening') continue; // reserved for Evening
-      if (regular) members.push(card);
-    }
-  }
-  return buildPlanFromMembers(members, today, includeAll, pushedCount);
-}
-
-/** Cards in any of the given decks (sub-decks included, union without duplicates). */
-export function getDecksSession(deckIds, { includeAll = false } = {}) {
+export function getDecksSession(deckIds, { includeAll = false, scopeDeckId = null } = {}) {
   const d = ensureDerived();
   const wanted = [...new Set(deckIds || [])].filter((id) => d.decks.has(id));
   if (!wanted.length) return emptyPlan();
-  const members = state.cards.filter((card) => wanted.some((deckId) => isInDeck(card, deckId)));
-  return buildPlanFromMembers(members, d.today, includeAll, 0);
+  const today = d.today;
+  const members = state.cards.filter((card) => inScopeDeck(card, scopeDeckId) && wanted.some((deckId) => isInDeck(card, deckId)));
+
+  const dueNow = [];
+  const fresh = [];
+  const future = [];
+  for (const card of members) {
+    if (isNew(card)) fresh.push(card);
+    else if (card.srs.due <= today) dueNow.push(card);
+    else future.push(card);
+  }
+  sortBuckets(dueNow, fresh, future);
+  const ordered = includeAll ? [...dueNow, ...fresh, ...future] : [...dueNow, ...fresh];
+  return {
+    ids: ordered.map((c) => c.id),
+    total: members.length,
+    dueCount: dueNow.length,
+    newCount: fresh.length,
+    futureCount: future.length,
+    availableCount: dueNow.length + fresh.length,
+    nextDue: future.length ? future[0].srs.due : null,
+    pushedCount: 0,
+  };
 }
 
-export function getQueueSummary(queue) {
-  const plan = getQueueSession(queue);
+export function getQueueSummary(queue, options = {}) {
+  const plan = getQueueSession(queue, options);
   return {
     total: plan.total,
     due: plan.dueCount,
@@ -856,12 +898,12 @@ export function getQueueSummary(queue) {
     toReview: plan.availableCount,
     future: plan.futureCount,
     nextDue: plan.nextDue,
-    pushed: plan.pushedCount,
+    pushed: 0,
   };
 }
 
-export function getDecksSummary(deckIds) {
-  const plan = getDecksSession(deckIds);
+export function getDecksSummary(deckIds, options = {}) {
+  const plan = getDecksSession(deckIds, options);
   return {
     total: plan.total,
     due: plan.dueCount,

@@ -1,329 +1,145 @@
 /**
- * views/plan.js — Morning/Evening queue planner.
- * Left: assign decks & sub-decks (tri-state checkboxes).
- * Right: search and assign individual cards.
+ * views/plan.js — daily overview for the single-deck smart sessions (v1.2).
+ *
+ * There is no manual Morning/Evening queue assignment any more: every card
+ * lives in one library and the algorithm routes by knowledge state:
+ *   • Morning = new cards + cards not known yet (Red retries / interval 0).
+ *   • Evening = known cards (Orange / Yellow / Green history) when due.
+ * This page shows both session pools, per-subject counts, quick starts for a
+ * single subject, and the default "shuffle inside each subject" preference.
+ * Folder/sub-folder selection also lives inside every session.
  */
 
 import * as store from '../store.js';
-import { plainText } from '../markdown.js';
-import { dueStatus, daysBetween } from '../scheduler.js';
 import { icon } from '../icons.js';
-import { escapeHtml, pluralize } from '../utils.js';
+import { loadSessionPrefs } from '../sessionPrefs.js';
+import { escapeHtml, pluralize, hashString } from '../utils.js';
 
-const PAGE_SIZE = 20;
-
-export function getPlanUi(app) {
-  const ui = app.ui;
-  if (!ui.plan || typeof ui.plan !== 'object') ui.plan = {};
-  const plan = ui.plan;
-  if (!['morning', 'evening'].includes(plan.queue)) plan.queue = 'morning';
-  if (!plan.expanded || typeof plan.expanded !== 'object') plan.expanded = {};
-  for (const queue of ['morning', 'evening']) {
-    if (!(plan.expanded[queue] instanceof Set)) plan.expanded[queue] = new Set();
-  }
-  if (typeof plan.search !== 'string') plan.search = '';
-  if (!Number.isFinite(plan.limit) || plan.limit < PAGE_SIZE) plan.limit = PAGE_SIZE;
-  return plan;
-}
-
-function flattenVisibleDecks(derived, expandedSet) {
-  const out = [];
-  const visit = (id) => {
-    const deck = derived.decks.get(id);
-    if (!deck) return;
-    out.push(deck);
-    if (expandedSet.has(id)) deck.childIds.forEach(visit);
-  };
-  derived.rootIds.forEach(visit);
-  return out;
-}
-
-function coveringAncestorName(deckId, assignedDeckSet, decks) {
-  const parts = deckId.split('/');
-  for (let i = parts.length - 1; i >= 1; i--) {
-    const ancestor = parts.slice(0, i).join('/');
-    if (assignedDeckSet.has(ancestor)) return decks.get(ancestor)?.name || ancestor;
-  }
-  return null;
-}
-
-function renderDeckRows(app, queue) {
-  const plan = getPlanUi(app);
-  const derived = store.getDerived();
-  const expanded = plan.expanded[queue];
-  const deckStates = store.getQueueDeckStates(queue);
-  const assignedDeckSet = new Set(store.getState().schedule[queue].decks);
-  const visible = flattenVisibleDecks(derived, expanded);
-  if (!visible.length) return `<div class="mini-empty">No decks yet. Import a note first.</div>`;
-
-  return visible.map((deck) => {
-    const state = deckStates.get(deck.id) || { checked: false, indeterminate: false, coveredByAncestor: false };
-    const hasChildren = deck.childIds.length > 0;
-    const isExpanded = expanded.has(deck.id);
-    const disabled = !!state.coveredByAncestor;
-    const ancestorName = disabled ? coveringAncestorName(deck.id, assignedDeckSet, derived.decks) : null;
-    const ariaChecked = state.checked ? 'true' : state.indeterminate ? 'mixed' : 'false';
-    const name = escapeHtml(deck.name);
-    const id = escapeHtml(deck.id);
-
-    let meta = '';
-    if (disabled) meta = `Included via ${escapeHtml(ancestorName || 'parent deck')}`;
-    else if (hasChildren) meta = `${deck.childIds.length} ${deck.childIds.length === 1 ? 'sub-deck' : 'sub-decks'}${state.indeterminate ? ' · some selected' : ''}`;
-    else if (state.indeterminate) meta = 'Some cards selected';
-
-    const chevron = hasChildren
-      ? `<button type="button" class="deck-chevron" data-action="plan-toggle-expand" data-deck="${id}" aria-expanded="${isExpanded}" aria-label="${isExpanded ? 'Collapse' : 'Expand'} ${name}">${icon(isExpanded ? 'chevronDown' : 'chevronRight', '', 19)}</button>`
-      : `<span class="deck-chevron deck-chevron--empty" aria-hidden="true"></span>`;
-
-    return `
-      <div class="plan-deck-row${state.checked ? ' is-checked' : ''}${disabled ? ' is-covered' : ''}" style="--depth:${deck.depth}">
-        ${chevron}
-        <button type="button" class="check check--sm${state.checked ? ' is-checked' : ''}${state.indeterminate ? ' is-indeterminate' : ''}" role="checkbox" aria-checked="${ariaChecked}" aria-label="${state.checked ? 'Remove' : 'Add'} ${name} ${state.checked ? 'from' : 'to'} ${queue === 'morning' ? 'Morning' : 'Evening'} queue" data-action="plan-toggle-deck" data-deck="${id}"${disabled ? ' disabled' : ''}>
-          ${state.checked ? icon('check', '', 15) : state.indeterminate ? icon('minus', '', 15) : ''}
-        </button>
-        <button type="button" class="plan-deck-main" data-action="plan-toggle-deck" data-deck="${id}"${disabled ? ' disabled' : ''}>
-          <span class="plan-deck-main__name">${name}</span>
-          ${meta ? `<span class="plan-deck-main__meta">${meta}</span>` : ''}
-        </button>
-        <span class="deck-counts" aria-label="${deck.due} due, ${deck.new} new, ${deck.total} total">
-          <span class="deck-count ${deck.due ? 'is-due' : 'is-zero'}">${deck.due}</span>
-          <span class="deck-count ${deck.new ? 'is-new' : 'is-zero'}">${deck.new}</span>
-          <span class="deck-count deck-count--total">${deck.total}</span>
-        </span>
-      </div>`;
-  }).join('');
-}
-
-/** HTML for the searchable individual-cards list (also used on live search). */
-export function renderPlanCardsList(app) {
-  const plan = getPlanUi(app);
-  const queue = plan.queue;
-  const derived = store.getDerived();
-  const today = derived.today;
-  const state = store.getState();
-  const q = state.schedule[queue];
-  const cardSet = new Set(q.cards);
-  const query = plan.search.trim().toLowerCase();
-
-  if (!state.cards.length) {
-    return `<div class="mini-empty">No cards yet. Import notes to assign individual cards.</div>`;
-  }
-
-  const records = [];
-  for (const card of state.cards) {
-    // Red pushes are not stored in the regular plan, but they do control which
-    // Evening session a card belongs to. Reflect that truthfully in this list:
-    //   • Evening + due Red push  → already included, locked checked ("Pushed by Red")
-    //   • Morning + Red push      → reserved for Evening, locked unchecked
-    const pendingEvening = card.srs?.pendingQueue === 'evening' && card.srs.reviews > 0;
-    const forcedHere = queue === 'evening' && pendingEvening && card.srs.due <= today;
-    const reservedMorning = queue === 'morning' && pendingEvening;
-    const coveringDeckId = forcedHere || reservedMorning
-      ? null
-      : q.decks.find((deckId) => store.isInDeck(card, deckId)) || null;
-    const checked = forcedHere || (!reservedMorning && (!!coveringDeckId || cardSet.has(card.id)));
-    const blocked = forcedHere || reservedMorning || !!coveringDeckId;
-
-    if (query) {
-      const frontText = plainText(card.front, 600);
-      const backText = plainText(card.back, 600);
-      const haystack = `${frontText}\n${backText}\n${card.front}\n${card.back}`.toLowerCase();
-      if (!haystack.includes(query)) continue;
-    }
-    const status = dueStatus(card, today);
-    const rank = status.kind === 'due' ? 0 : status.kind === 'new' ? 1 : 2;
-
-    let metaHtml;
-    if (forcedHere) {
-      const late = Math.max(0, daysBetween(card.srs.due, today));
-      metaHtml = `Pushed by Red · ${late > 0 ? `Due (${late}d late)` : 'Due today'}`;
-    } else if (reservedMorning) {
-      metaHtml = 'Reserved for Evening · Red push';
-    } else {
-      const prefix = coveringDeckId
-        ? `Included via ${derived.decks.get(coveringDeckId)?.name || coveringDeckId}`
-        : derived.decks.get(card.deckId)?.name || card.deckId;
-      metaHtml = `${prefix} · ${status.label}`;
-    }
-
-    records.push({
-      card,
-      checked,
-      blocked,
-      forcedHere,
-      reservedMorning,
-      coveringDeckId,
-      coveringName: coveringDeckId ? derived.decks.get(coveringDeckId)?.name || coveringDeckId : null,
-      deckName: derived.decks.get(card.deckId)?.name || card.deckId,
-      status,
-      metaHtml,
-      rank,
-      frontPreview: plainText(card.front, 120) || 'Untitled card',
-    });
-  }
-
-  records.sort((a, b) => {
-    if (a.rank !== b.rank) return a.rank - b.rank;
-    if (a.rank === 1) {
-      return String(a.card.createdAt || '').localeCompare(String(b.card.createdAt || '')) || a.card.id.localeCompare(b.card.id);
-    }
-    return String(a.card.srs?.due || '').localeCompare(String(b.card.srs?.due || '')) || a.card.id.localeCompare(b.card.id);
-  });
-
-  if (!records.length) {
-    return `<div class="mini-empty">No cards match “${escapeHtml(plan.search.trim())}”.</div>`;
-  }
-
-  const visible = records.slice(0, plan.limit);
-  const remaining = records.length - visible.length;
-
-  const queueName = queue === 'morning' ? 'Morning' : 'Evening';
-  const rows = visible.map((rec) => {
-    const label = escapeHtml(rec.frontPreview);
-    let aria;
-    if (rec.forcedHere) aria = `${label} is pushed to Evening by a Red rating`;
-    else if (rec.reservedMorning) aria = `${label} is reserved for Evening after a Red rating`;
-    else aria = `${rec.checked ? 'Remove' : 'Add'} card ${label} ${rec.checked ? 'from' : 'to'} ${queueName} queue`;
-    return `
-      <div class="plan-card-row${rec.checked ? ' is-checked' : ''}${rec.blocked ? ' is-covered' : ''}">
-        <button type="button" class="check check--sm${rec.checked ? ' is-checked' : ''}" role="checkbox" aria-checked="${rec.checked}" aria-label="${escapeHtml(aria)}" data-action="plan-toggle-card" data-card="${escapeHtml(rec.card.id)}"${rec.blocked ? ' disabled' : ''}>
-          ${rec.checked ? icon('check', '', 15) : ''}
-        </button>
-        <div class="plan-card-row__main">
-          <span class="plan-card-row__front">${label}</span>
-          <span class="plan-card-row__meta">
-            <span class="status-dot status-dot--${rec.status.kind}" aria-hidden="true"></span>
-            <span class="plan-card-row__meta-text">${escapeHtml(rec.metaHtml)}</span>
-          </span>
-        </div>
-      </div>`;
-  }).join('');
-
+function subjectRow(deck, index) {
+  const m = store.getQueueSummary('morning', { scopeDeckId: deck.id });
+  const e = store.getQueueSummary('evening', { scopeDeckId: deck.id });
+  const tone = (hashString(deck.id) + index) % 6;
+  const name = escapeHtml(deck.name);
   return `
-    <div class="plan-card-list" role="group" aria-label="Cards${query ? ` matching ${escapeHtml(plan.search.trim())}` : ''}">
-      ${rows}
-    </div>
-    <div class="plan-cards-foot">
-      <span>Showing ${visible.length} of ${pluralize(records.length, 'card')}${query ? ' matching' : ''}</span>
-      ${remaining > 0 ? `<button type="button" class="btn btn-secondary btn-sm" data-action="plan-load-more">Show ${Math.min(PAGE_SIZE, remaining)} more</button>` : ''}
+    <div class="plan-subject-row">
+      <span class="deck-badge deck-badge--tone-${tone}" aria-hidden="true">${icon(deck.childIds.length ? 'folder' : 'layers', '', 20)}</span>
+      <div class="plan-subject-info">
+        <strong class="plan-subject-name">${name}</strong>
+        <small class="plan-subject-meta">
+          <span class="ps-morning">${m.toReview} morning</span>
+          <span class="ps-evening">${e.toReview} evening</span>
+          <span>${deck.total} cards</span>
+        </small>
+      </div>
+      <div class="plan-subject-actions">
+        <button type="button" class="btn btn-sm plan-subject-btn plan-subject-btn--morning" data-action="start-scope-queue" data-queue="morning" data-scope="${escapeHtml(deck.id)}" aria-label="Start Morning Session for ${name}: ${pluralize(m.toReview, 'card')}"${m.toReview ? '' : ' disabled'}>
+          ${icon('sun', '', 16)}<span>${m.toReview}</span>
+        </button>
+        <button type="button" class="btn btn-sm plan-subject-btn plan-subject-btn--evening" data-action="start-scope-queue" data-queue="evening" data-scope="${escapeHtml(deck.id)}" aria-label="Start Evening Session for ${name}: ${pluralize(e.toReview, 'card')}"${e.toReview ? '' : ' disabled'}>
+          ${icon('moon', '', 16)}<span>${e.toReview}</span>
+        </button>
+      </div>
     </div>`;
 }
 
-export function renderPlan(app) {
-  const plan = getPlanUi(app);
-  const queue = plan.queue;
+export function renderPlan() {
   const state = store.getState();
+  const derived = store.getDerived();
+  const totalCards = state.cards.length;
   const morning = store.getQueueSummary('morning');
   const evening = store.getQueueSummary('evening');
-  const summary = queue === 'morning' ? morning : evening;
-  const queueName = queue === 'morning' ? 'Morning' : 'Evening';
-  const hasCards = state.cards.length > 0;
+  const prefs = loadSessionPrefs();
+  const roots = derived.rootIds.map((id) => derived.decks.get(id)).filter(Boolean);
+
+  const header = `
+    <header class="page-header">
+      <div class="page-header__copy">
+        <p class="eyebrow">Daily rhythm</p>
+        <h1>Plan your day</h1>
+        <p class="page-sub">One shared deck, two smart sessions. Morning teaches new cards and retries Red ones; Evening reviews only the cards you already know.</p>
+      </div>
+    </header>`;
+
+  if (!totalCards) {
+    return `
+      <div class="page plan">
+        ${header}
+        <section class="empty-state panel">
+          <div class="empty-state__art" aria-hidden="true">${icon('calendar', '', 32)}</div>
+          <h2>No cards to plan yet</h2>
+          <p>Import your Obsidian notes first. Lumen will sort them automatically: new and Red cards go to Morning, known cards to Evening.</p>
+          <div class="empty-state__actions">
+            <button type="button" class="btn btn-primary btn-lg" data-action="open-import">${icon('upload', '', 19)} Import flashcards</button>
+            <button type="button" class="btn btn-secondary btn-lg" data-action="load-sample">${icon('sparkles', '', 19)} Try a sample deck</button>
+          </div>
+        </section>
+      </div>`;
+  }
+
+  const morningDetail = morning.total
+    ? `${pluralize(morning.new, 'new card')} · ${morning.due} Red to retry${morning.future ? ` · ${morning.future} later` : ''}`
+    : 'No new cards or Red retries right now.';
+  const eveningDetail = evening.total
+    ? `${evening.due} due · ${evening.total} known cards${evening.future ? ` · ${evening.future} later` : ''}`
+    : 'No known cards yet. They arrive after an Orange, Yellow or Green rating.';
 
   return `
-    <div class="page plan plan--${queue}" data-queue="${queue}">
-      <header class="page-header">
-        <div class="page-header__copy">
-          <p class="eyebrow">Daily rhythm</p>
-          <h1>Plan your day</h1>
-          <p class="page-sub">Choose decks or single cards for each study window. Sessions review what is due or new.</p>
-        </div>
-        <div class="page-actions">
-          <button type="button" class="btn btn-secondary" data-action="open-schedule-import">${icon('upload', '', 18)} Import schedule</button>
-        </div>
-      </header>
+    <div class="page plan">
+      ${header}
 
-      <div class="segmented plan-switch" role="tablist" aria-label="Queue to plan">
-        <button type="button" class="segment${queue === 'morning' ? ' is-active' : ''}" role="tab" aria-selected="${queue === 'morning'}" data-action="plan-set-queue" data-queue="morning">
-          ${icon('sun', '', 18)} <span>Morning</span> <span class="segment__count">${morning.toReview}</span>
-        </button>
-        <button type="button" class="segment${queue === 'evening' ? ' is-active' : ''}" role="tab" aria-selected="${queue === 'evening'}" data-action="plan-set-queue" data-queue="evening">
-          ${icon('moon', '', 18)} <span>Evening</span> <span class="segment__count">${evening.toReview}</span>
-        </button>
+      <div class="plan-sessions">
+        <section class="plan-summary plan-summary--morning plan-summary--session" aria-label="Morning session plan">
+          <div class="plan-summary__main">
+            <span class="plan-summary__icon" aria-hidden="true">${icon('sun', '', 26)}</span>
+            <div class="plan-summary__copy">
+              <p class="plan-summary__eyebrow">Morning · Learn &amp; retry</p>
+              <h2>${morning.toReview} <small>${morning.toReview === 1 ? 'card ready' : 'cards ready'}</small></h2>
+              <p>${escapeHtml(morningDetail)}</p>
+            </div>
+          </div>
+          <div class="plan-summary__actions">
+            <button type="button" class="btn plan-summary__start" data-action="start-plan-queue" data-queue="morning"${morning.total ? '' : ' disabled'}>${icon('play', '', 17)} Start Morning</button>
+          </div>
+        </section>
+
+        <section class="plan-summary plan-summary--evening plan-summary--session" aria-label="Evening session plan">
+          <div class="plan-summary__main">
+            <span class="plan-summary__icon" aria-hidden="true">${icon('moon', '', 26)}</span>
+            <div class="plan-summary__copy">
+              <p class="plan-summary__eyebrow">Evening · Known review</p>
+              <h2>${evening.toReview} <small>${evening.toReview === 1 ? 'known card due' : 'known cards due'}</small></h2>
+              <p>${escapeHtml(eveningDetail)}</p>
+            </div>
+          </div>
+          <div class="plan-summary__actions">
+            <button type="button" class="btn plan-summary__start" data-action="start-plan-queue" data-queue="evening"${evening.total ? '' : ' disabled'}>${icon('play', '', 17)} Start Evening</button>
+          </div>
+        </section>
       </div>
 
-      <section class="plan-summary plan-summary--${queue}" aria-label="${queueName} queue summary">
-        <div class="plan-summary__main">
-          <span class="plan-summary__icon" aria-hidden="true">${icon(queue === 'morning' ? 'sun' : 'moon', '', 26)}</span>
-          <div class="plan-summary__copy">
-            <h2>${queueName} Queue</h2>
-            <p>${summary.total
-              ? `${summary.due} due · ${summary.new} new · ${summary.total} in queue${summary.pushed ? ` · ${summary.pushed} pushed by Red` : ''}${summary.future ? ` · ${summary.future} later` : ''}`
-              : 'Nothing assigned yet. Pick decks or cards below.'}</p>
+      <section class="panel plan-shuffle-panel" aria-label="Shuffle preference">
+        <div class="plan-shuffle-row">
+          <span class="plan-shuffle-icon" aria-hidden="true">${icon('shuffle', '', 20)}</span>
+          <div class="plan-shuffle-copy">
+            <strong>Shuffle inside each subject</strong>
+            <p>Randomises card order only inside the current subject. Two subjects are never mixed: Analysis II cards stay together, FSM stays together, and so on. You can also change this from the folder button during any session.</p>
           </div>
-        </div>
-        <div class="plan-summary__actions">
-          ${summary.total ? `<button type="button" class="btn btn-quiet plan-summary__clear" data-action="plan-clear-queue" data-queue="${queue}">Clear</button>` : ''}
-          <button type="button" class="btn plan-summary__start" data-action="start-plan-queue" data-queue="${queue}"${summary.total ? '' : ' disabled'}>${icon('play', '', 17)} Start session</button>
+          <button type="button" class="toggle-switch${prefs.shuffle ? ' is-on' : ''}" role="switch" aria-checked="${prefs.shuffle}" aria-label="Shuffle within each subject" data-action="toggle-shuffle-pref"><span aria-hidden="true"></span></button>
         </div>
       </section>
 
-      ${hasCards ? `
-      <div class="plan-grid">
-        <section class="panel plan-panel" aria-labelledby="plan-decks-title">
-          <div class="panel-head">
-            <div>
-              <h2 id="plan-decks-title">Decks &amp; sub-decks</h2>
-              <p>Toggle a deck to include all of its cards.</p>
-            </div>
+      <section class="panel plan-subjects" aria-labelledby="plan-subjects-title">
+        <div class="panel-head">
+          <div>
+            <h2 id="plan-subjects-title">Subjects &amp; folders</h2>
+            <p>Both sessions read this same single deck. Tap a sun/moon count to start that session for one subject, or open a session and use the folder button (top right) to pick a sub-folder or shuffle inside the subject.</p>
           </div>
-          <div class="plan-deck-tree">
-            ${renderDeckRows(app, queue)}
-          </div>
-        </section>
-
-        <section class="panel plan-panel plan-panel--cards" aria-labelledby="plan-cards-title">
-          <div class="panel-head">
-            <div>
-              <h2 id="plan-cards-title">Individual cards</h2>
-              <p>Fine-tune ${queueName} with single cards.</p>
-            </div>
-          </div>
-          <div class="search-field">
-            <span class="search-field__icon" aria-hidden="true">${icon('search', '', 18)}</span>
-            <input type="search" id="plan-card-search" class="input search-field__input" placeholder="Search cards by text…" value="${escapeHtml(plan.search)}" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Search cards">
-            <button type="button" class="search-clear" data-plan-clear-search aria-label="Clear search"${plan.search ? '' : ' hidden'}>${icon('x', '', 16)}</button>
-          </div>
-          <div id="plan-cards-list" class="plan-cards-list">${renderPlanCardsList(app)}</div>
-        </section>
-      </div>` : `
-      <section class="empty-state panel">
-        <div class="empty-state__art" aria-hidden="true">${icon('calendar', '', 32)}</div>
-        <h2>No cards to plan yet</h2>
-        <p>Import your Obsidian notes first, then assign decks and individual cards to Morning and Evening.</p>
-        <div class="empty-state__actions">
-          <button type="button" class="btn btn-primary btn-lg" data-action="open-import">${icon('upload', '', 19)} Import flashcards</button>
-          <button type="button" class="btn btn-secondary btn-lg" data-action="load-sample">${icon('sparkles', '', 19)} Try a sample deck</button>
         </div>
-      </section>`}
+        <div class="plan-subject-list">
+          ${roots.map(subjectRow).join('')}
+        </div>
+      </section>
 
-      <p class="plan-footnote">${icon('info', '', 14)} Queues stay on this device and carry over day to day. Sessions include cards that are due or new, plus any card pushed to Evening by a Red rating — even if its deck is not assigned to Evening. If nothing is due, you can still study ahead.</p>
+      <p class="plan-footnote">${icon('info', '', 14)} Morning and Evening never duplicate a card: new and Red cards belong to Morning, known due cards to Evening. Red is always retried in the next Morning Session — never in the Evening. Inside a session, cards of one subject are shown in a block before moving to the next subject.</p>
     </div>`;
-}
-
-/**
- * Live search wiring. Only the card list is replaced while typing, so the
- * search input never loses focus or the iOS keyboard.
- */
-export function mountPlan(root, app) {
-  const input = root.querySelector('#plan-card-search');
-  const clearBtn = root.querySelector('[data-plan-clear-search]');
-  const list = root.querySelector('#plan-cards-list');
-  if (!input || !list) return;
-  const plan = getPlanUi(app);
-
-  const refresh = () => {
-    plan.search = input.value;
-    plan.limit = PAGE_SIZE;
-    if (clearBtn) clearBtn.hidden = input.value.length === 0;
-    list.innerHTML = renderPlanCardsList(app);
-  };
-
-  input.addEventListener('input', refresh);
-  if (clearBtn) {
-    clearBtn.addEventListener('click', () => {
-      input.value = '';
-      refresh();
-      input.focus({ preventScroll: true });
-    });
-  }
 }

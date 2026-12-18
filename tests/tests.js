@@ -68,21 +68,23 @@ test('ease after first ratings', () => {
   eq(sched.simulateReview(fresh(), 'red', ctxM).ease, 2.3);
 });
 
-section('Scheduler · Red / Evening rules');
-test('Red in Morning → tonight’s Evening (same day, pending evening)', () => {
+section('Scheduler · Red → next Morning rules');
+test('Red in Morning → tomorrow morning retry (never Evening)', () => {
   const r = sched.simulateReview(fresh(), 'red', ctxM);
-  eq([r.due, r.pendingQueue, r.interval, r.reps, r.greenStreak], [TODAY, 'evening', 0, 0, 0]);
+  eq([r.due, r.pendingQueue, r.interval, r.reps, r.greenStreak], ['2026-12-19', 'morning', 0, 0, 0]);
   eq([r.reviews, r.lapses, r.lastRating], [1, 1, 'red']);
 });
 
-test('Red in Evening → tomorrow evening', () => {
+test('Red in Evening → tomorrow morning (not tomorrow evening)', () => {
   const r = sched.simulateReview(fresh(), 'red', ctxE);
-  eq([r.due, r.pendingQueue], ['2026-12-19', 'evening']);
+  eq([r.due, r.pendingQueue, r.lastRating], ['2026-12-19', 'morning', 'red']);
 });
 
-test('Red in a deck session: before 17:00 → tonight, at/after 17:00 → tomorrow', () => {
-  eq(sched.simulateReview(fresh(), 'red', { today: TODAY, now: new Date(2026, 11, 18, 16, 59), sessionKind: 'decks' }).due, TODAY);
-  eq(sched.simulateReview(fresh(), 'red', { today: TODAY, now: new Date(2026, 11, 18, 17, 0), sessionKind: 'decks' }).due, '2026-12-19');
+test('Red in a deck/custom session always targets tomorrow morning regardless of clock', () => {
+  const early = sched.simulateReview(fresh(), 'red', { today: TODAY, now: new Date(2026, 11, 18, 6, 0), sessionKind: 'decks' });
+  const late = sched.simulateReview(fresh(), 'red', { today: TODAY, now: new Date(2026, 11, 18, 23, 0), sessionKind: 'decks' });
+  eq([early.due, early.pendingQueue], ['2026-12-19', 'morning']);
+  eq([late.due, late.pendingQueue], ['2026-12-19', 'morning']);
 });
 
 test('first non-red review after Red starts again from 1 / 2 / 4 and clears the push', () => {
@@ -169,9 +171,11 @@ test('tuning does not change the fixed seed intervals', () => {
   eq(sched.simulateReview(fresh(), 'green', ctx).interval, 4);
 });
 
-test('preview labels match the spec examples', () => {
-  eq(sched.previewIntervals(fresh(), ctxM), { red: 'Tonight', orange: '1 day', yellow: '2 days', green: '4 days' });
-  eq(sched.previewIntervals(fresh(), ctxE), { red: 'Tomorrow evening', orange: '1 day', yellow: '2 days', green: '4 days' });
+test('preview labels are the same in every session: Red = Tomorrow morning, seeds 1 / 2 / 4 days', () => {
+  const expected = { red: 'Tomorrow morning', orange: '1 day', yellow: '2 days', green: '4 days' };
+  eq(sched.previewIntervals(fresh(), ctxM), expected);
+  eq(sched.previewIntervals(fresh(), ctxE), expected);
+  eq(sched.previewIntervals(fresh(), { today: TODAY, now: EVENING, sessionKind: 'decks' }), expected);
 });
 
 test('previews evolve with the card and with tuning', () => {
