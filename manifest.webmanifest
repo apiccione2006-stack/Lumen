@@ -1,0 +1,52 @@
+{
+  "id": "./",
+  "name": "Lumen — Obsidian Flashcards",
+  "short_name": "Lumen",
+  "description": "A calm, offline-ready flashcard app for Obsidian Markdown notes, with Morning & Evening queues and adaptive four-color spaced repetition.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#F6F5F1",
+  "theme_color": "#F6F5F1",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["education", "productivity"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Start Morning Session",
+      "short_name": "Morning",
+      "description": "Jump straight into your Morning queue",
+      "url": "./?session=morning",
+      "icons": [{ "src": "./icons/shortcut-morning.png", "sizes": "96x96", "type": "image/png" }]
+    },
+    {
+      "name": "Start Evening Session",
+      "short_name": "Evening",
+      "description": "Jump straight into your Evening queue",
+      "url": "./?session=evening",
+      "icons": [{ "src": "./icons/shortcut-evening.png", "sizes": "96x96", "type": "image/png" }]
+    }
+  ]
+}

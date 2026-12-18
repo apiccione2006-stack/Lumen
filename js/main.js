@@ -1,0 +1,581 @@
+/**
+ * main.js — application shell, router, theme controller and global actions.
+ *
+ * Navigation is deliberately lightweight: four tabs rendered into #view, a
+ * global click delegate for [data-action] buttons, and an overlay session
+ * controller. Views export pure-ish render functions; modals own temporary
+ * form state. To add a new tab: create views/<name>.js, add it to TABS, add a
+ * case in renderCurrentView(), and (if needed) an action handler below.
+ */
+
+import * as store from './store.js';
+import { icon, brandMark } from './icons.js';
+import { toast, confirmDialog } from './ui.js';
+import { dayKey } from './scheduler.js';
+import { pluralize, APP_VERSION } from './utils.js';
+import { openImportModal, openScheduleModal, importSampleDeck } from './modals.js';
+import { renderHome } from './views/home.js';
+import { renderDecks } from './views/decks.js';
+import { renderPlan, mountPlan, getPlanUi } from './views/plan.js';
+import { renderSettings, mountSettings } from './views/settings.js';
+import { SessionController } from './views/session.js';
+
+const TABS = [
+  { id: 'home', label: 'Home', icon: 'home' },
+  { id: 'decks', label: 'Decks', icon: 'layers' },
+  { id: 'plan', label: 'Plan', icon: 'calendar' },
+  { id: 'settings', label: 'Settings', icon: 'sliders' },
+];
+
+const App = {
+  ui: {
+    tab: 'home',
+    deckExpanded: new Set(),
+    deckSelectMode: false,
+    deckSelection: new Set(),
+    tuneExpanded: new Set(),
+    plan: {
+      queue: 'morning',
+      expanded: { morning: new Set(), evening: new Set() },
+      search: '',
+      limit: 20,
+    },
+  },
+  els: {},
+  session: null,
+  themeMedia: null,
+  _lastSaveErrorAt: 0,
+
+  /* --------------------------------- boot --------------------------------- */
+
+  async boot() {
+    this.els.view = document.getElementById('view');
+    this.els.tabbar = document.getElementById('tabbar');
+    this.els.modalRoot = document.getElementById('modal-root');
+    this.els.sessionRoot = document.getElementById('session-root');
+    this.els.metaTheme = document.querySelector('meta[name="theme-color"]');
+
+    this.themeMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : { matches: false };
+    await store.initStore();
+    this.session = new SessionController(this);
+
+    this.applyTheme();
+    this.buildTabbar();
+    this.bindGlobalEvents();
+    this.bindLifecycle();
+    this.registerServiceWorker();
+
+    this.renderCurrentView({ animate: false, preserveScroll: false });
+    this.handleLaunchShortcut();
+  },
+
+  /* -------------------------------- theme --------------------------------- */
+
+  resolvedTheme() {
+    return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  },
+
+  /** Apply the saved preference (auto | light | dark) to <html> and local mirror. */
+  applyTheme() {
+    const pref = ['auto', 'light', 'dark'].includes(store.getState().settings.theme) ? store.getState().settings.theme : 'auto';
+    const dark = pref === 'dark' || (pref === 'auto' && !!this.themeMedia.matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    document.documentElement.dataset.themePref = pref;
+    document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+    try { localStorage.setItem('lumen-theme', pref); } catch (err) { /* private mode */ }
+    if (!this.session || !this.session.active) this.setChromeColor(null);
+  },
+
+  /** Set the browser/status-bar colour. Pass null to derive it from the theme. */
+  setChromeColor(color) {
+    if (!this.els.metaTheme) return;
+    let value = color;
+    if (!value) value = this.resolvedTheme() === 'dark' ? '#0C0E15' : '#F6F5F1';
+    this.els.metaTheme.setAttribute('content', value);
+  },
+
+  setTheme(theme) {
+    store.setTheme(theme);
+    this.applyTheme();
+  },
+
+  /* ------------------------------- rendering ------------------------------- */
+
+  buildTabbar() {
+    this.els.tabbar.innerHTML = TABS.map((tab) => `
+      <button type="button" class="tab" data-action="navigate" data-tab="${tab.id}">
+        <span class="tab__icon" aria-hidden="true">${icon(tab.icon, '', 23)}</span>
+        <span class="tab__label">${tab.label}</span>
+      </button>`).join('');
+  },
+
+  updateTabbar() {
+    const active = this.session && this.session.active ? null : this.ui.tab;
+    this.els.tabbar.querySelectorAll('.tab').forEach((btn) => {
+      const on = btn.dataset.tab === active;
+      btn.classList.toggle('is-active', on);
+      if (on) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
+  },
+
+  renderCurrentView({ animate = false, preserveScroll = false } = {}) {
+    const tab = this.ui.tab;
+    let html = '';
+    let title = 'Lumen';
+    switch (tab) {
+      case 'decks': html = renderDecks(this); title = 'Decks · Lumen'; break;
+      case 'plan': html = renderPlan(this); title = 'Plan · Lumen'; break;
+      case 'settings': html = renderSettings(this); title = 'Settings · Lumen'; break;
+      case 'home':
+      default:
+        html = renderHome(this);
+        title = 'Lumen · Flashcards';
+        break;
+    }
+    this.els.view.innerHTML = html;
+    if (animate) {
+      const page = this.els.view.firstElementChild;
+      if (page) page.classList.add('page--enter');
+    }
+    document.title = title;
+    this.updateTabbar();
+
+    // View-specific live bindings.
+    if (tab === 'plan') mountPlan(this.els.view, this);
+    if (tab === 'settings') mountSettings(this.els.view, this);
+  },
+
+  /** Re-render the current tab in place (keeps scroll by default). */
+  refresh({ preserveScroll = true, animate = false } = {}) {
+    if (this.session && this.session.active) return;
+    this.renderCurrentView({ animate, preserveScroll });
+  },
+
+  navigate(tab, { queue = null } = {}) {
+    if (!TABS.some((t) => t.id === tab)) return;
+    if (this.ui.tab === 'decks' && tab !== 'decks') {
+      this.ui.deckSelectMode = false;
+      this.ui.deckSelection.clear();
+    }
+    if (tab === 'plan' && queue) {
+      const plan = getPlanUi(this);
+      plan.queue = queue;
+      plan.search = '';
+      plan.limit = 20;
+    }
+    this.ui.tab = tab;
+    this.renderCurrentView({ animate: true, preserveScroll: false });
+    window.scrollTo(0, 0);
+  },
+
+  resetUiAfterDataChange() {
+    this.ui.deckExpanded = new Set();
+    this.ui.deckSelection = new Set();
+    this.ui.deckSelectMode = false;
+    this.ui.tuneExpanded = new Set();
+    this.ui.plan = {
+      queue: this.ui.plan?.queue === 'evening' ? 'evening' : 'morning',
+      expanded: { morning: new Set(), evening: new Set() },
+      search: '',
+      limit: 20,
+    };
+  },
+
+  /* -------------------------------- sessions ------------------------------- */
+
+  startSession(opts) {
+    this.session.open(opts);
+  },
+
+  /** Called by SessionController after the overlay has been torn down. */
+  onSessionClosed(destination) {
+    this.applyTheme(); // restore status-bar/meta colour to the app theme
+    if (destination && destination.tab) {
+      this.navigate(destination.tab, { queue: destination.queue || null });
+    } else {
+      this.refresh({ preserveScroll: true });
+    }
+  },
+
+  handleLaunchShortcut() {
+    // PWA manifest shortcuts: ./?session=morning and ./?session=evening
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const wanted = params.get('session');
+      if (wanted === 'morning' || wanted === 'evening') {
+        history.replaceState(null, '', window.location.pathname + window.location.hash);
+        this.startSession({ kind: wanted, queue: wanted });
+      }
+    } catch (err) { /* ignore malformed URLs */ }
+  },
+
+  /* ------------------------------- global UI ------------------------------- */
+
+  bindGlobalEvents() {
+    document.addEventListener('click', (event) => {
+      const el = event.target.closest && event.target.closest('[data-action]');
+      if (!el || el.disabled) return;
+      if (el.closest('#modal-root') || el.closest('#session-root')) return;
+      const handler = actions[el.dataset.action];
+      if (handler) {
+        event.preventDefault();
+        handler.call(this, el, event, this);
+      }
+    });
+
+    const onSchemeChange = () => {
+      if ((store.getState().settings.theme || 'auto') !== 'auto') return;
+      this.applyTheme();
+      if (!this.session || !this.session.active) this.refresh({ preserveScroll: true });
+    };
+    if (this.themeMedia && this.themeMedia.addEventListener) this.themeMedia.addEventListener('change', onSchemeChange);
+    else if (this.themeMedia && this.themeMedia.addListener) this.themeMedia.addListener(onSchemeChange);
+
+    window.addEventListener('lumen:save-error', () => {
+      const now = Date.now();
+      if (now - this._lastSaveErrorAt < 5000) return;
+      this._lastSaveErrorAt = now;
+      toast('Could not save to this device. Storage may be full — export a backup from Settings.', { tone: 'error', duration: 5200 });
+    });
+  },
+
+  bindLifecycle() {
+    window.addEventListener('pagehide', () => { store.flushPersist(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        store.flushPersist();
+      } else if (!this.session || !this.session.active) {
+        // Coming back the next day: due counts and "today" may have changed.
+        const dayChanged = store.getDerived().today !== dayKey();
+        if (dayChanged) this.refresh({ preserveScroll: true });
+      }
+    });
+  },
+
+  registerServiceWorker() {
+    if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
+    const register = () => {
+      navigator.serviceWorker.register('./sw.js').catch((err) => {
+        console.warn('[Lumen] Service worker registration failed:', err);
+      });
+    };
+    // boot() awaits IndexedDB, so the window "load" event may already have fired.
+    if (document.readyState === 'complete') register();
+    else window.addEventListener('load', register, { once: true });
+  },
+};
+
+/* ========================================================================== */
+/* Global actions (data-action="…")                                            */
+/* ========================================================================== */
+
+function selectDeckForReview(app, deckId) {
+  const ui = app.ui;
+  const derived = store.getDerived();
+  if (!derived.decks.has(deckId)) return;
+  const selected = ui.deckSelection;
+  // If an ancestor is selected, the child is already fully included.
+  const covered = [...selected].some((id) => deckId.startsWith(`${id}/`));
+  if (covered) return;
+  if (selected.has(deckId)) {
+    selected.delete(deckId);
+  } else {
+    for (const id of [...selected]) if (id.startsWith(`${deckId}/`)) selected.delete(id);
+    selected.add(deckId);
+  }
+}
+
+function triggerBackupDownload(payload) {
+  const json = JSON.stringify(payload, null, 2);
+  const filename = `lumen-backup-${dayKey()}.json`;
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+const actions = {
+  navigate(el, event, app) {
+    app.navigate(el.dataset.tab);
+  },
+
+  'open-import'(el, event, app) {
+    openImportModal(app);
+  },
+
+  'load-sample'(el, event, app) {
+    importSampleDeck(app);
+  },
+
+  'start-queue'(el, event, app) {
+    const queue = el.dataset.queue === 'evening' ? 'evening' : 'morning';
+    app.startSession({ kind: queue, queue });
+  },
+
+  'toggle-theme'(el, event, app) {
+    app.setTheme(app.resolvedTheme() === 'dark' ? 'light' : 'dark');
+    app.refresh({ preserveScroll: true });
+  },
+
+  'set-theme'(el, event, app) {
+    if (el.dataset.theme) {
+      app.setTheme(el.dataset.theme);
+      app.refresh({ preserveScroll: true });
+    }
+  },
+
+  'open-deck'(el, event, app) {
+    const deckId = el.dataset.deck;
+    const deck = store.getDeck(deckId);
+    if (!deck) return;
+    app.ui.tab = 'decks';
+    app.ui.deckSelectMode = false;
+    app.ui.deckSelection.clear();
+    if (deck.childIds.length) app.ui.deckExpanded.add(deckId);
+    app.renderCurrentView({ animate: true, preserveScroll: false });
+    window.scrollTo(0, 0);
+    // Bring non-root decks into view when navigating from Home.
+    if (deck.parentId) {
+      requestAnimationFrame(() => {
+        const rows = [...app.els.view.querySelectorAll('.deck-main')];
+        const target = rows.find((row) => row.dataset.deck === deckId);
+        if (target) target.scrollIntoView({ block: 'center', behavior: 'auto' });
+      });
+    }
+  },
+
+  'toggle-deck-expand'(el, event, app) {
+    const deckId = el.dataset.deck;
+    if (!deckId) return;
+    if (app.ui.deckExpanded.has(deckId)) app.ui.deckExpanded.delete(deckId);
+    else app.ui.deckExpanded.add(deckId);
+    app.refresh({ preserveScroll: true });
+  },
+
+  'toggle-deck-select-mode'(el, event, app) {
+    app.ui.deckSelectMode = !app.ui.deckSelectMode;
+    if (!app.ui.deckSelectMode) app.ui.deckSelection.clear();
+    app.refresh({ preserveScroll: true });
+  },
+
+  'toggle-deck-select'(el, event, app) {
+    if (!el.dataset.deck) return;
+    selectDeckForReview(app, el.dataset.deck);
+    app.refresh({ preserveScroll: true });
+  },
+
+  'start-deck'(el, event, app) {
+    const deckId = el.dataset.deck;
+    if (!deckId || !store.getDeck(deckId)) return;
+    app.startSession({ kind: 'decks', deckIds: [deckId] });
+  },
+
+  'start-selected-decks'(el, event, app) {
+    const ids = [...app.ui.deckSelection].filter((id) => store.getDeck(id));
+    if (!ids.length) return;
+    app.startSession({ kind: 'decks', deckIds: ids });
+  },
+
+  'toggle-tune-expand'(el, event, app) {
+    const deckId = el.dataset.deck;
+    if (!deckId) return;
+    if (!(app.ui.tuneExpanded instanceof Set)) app.ui.tuneExpanded = new Set();
+    if (app.ui.tuneExpanded.has(deckId)) app.ui.tuneExpanded.delete(deckId);
+    else app.ui.tuneExpanded.add(deckId);
+    app.refresh({ preserveScroll: true });
+  },
+
+  'reset-deck-tuning'(el, event, app) {
+    const deckId = el.dataset.deck;
+    const deck = store.getDeck(deckId);
+    if (!deck) return;
+    if (store.resetDeckSetting(deckId)) {
+      app.refresh({ preserveScroll: true });
+      toast(`Scheduling for ${deck.name} reset to inherited defaults.`, { tone: 'default' });
+    }
+  },
+
+  'plan-set-queue'(el, event, app) {
+    const plan = getPlanUi(app);
+    const queue = el.dataset.queue === 'evening' ? 'evening' : 'morning';
+    plan.queue = queue;
+    plan.search = '';
+    plan.limit = 20;
+    app.refresh({ preserveScroll: true });
+  },
+
+  'plan-toggle-expand'(el, event, app) {
+    const plan = getPlanUi(app);
+    const set = plan.expanded[plan.queue];
+    const deckId = el.dataset.deck;
+    if (!deckId) return;
+    if (set.has(deckId)) set.delete(deckId);
+    else set.add(deckId);
+    app.refresh({ preserveScroll: true });
+  },
+
+  'plan-toggle-deck'(el, event, app) {
+    const plan = getPlanUi(app);
+    const queue = plan.queue;
+    const deckId = el.dataset.deck;
+    if (!deckId) return;
+    const states = store.getQueueDeckStates(queue);
+    const st = states.get(deckId);
+    if (!st || st.coveredByAncestor) return;
+    const on = !st.checked; // unchecked OR indeterminate -> include whole deck
+    store.setDeckInQueue(queue, deckId, on);
+    app.refresh({ preserveScroll: true });
+  },
+
+  'plan-toggle-card'(el, event, app) {
+    const plan = getPlanUi(app);
+    const queue = plan.queue;
+    const cardId = el.dataset.card;
+    const card = store.getCard(cardId);
+    if (!card) return;
+    const q = store.getState().schedule[queue];
+    if (q.decks.some((deckId) => store.isInDeck(card, deckId))) return;
+    const on = !q.cards.includes(cardId);
+    store.setCardInQueue(queue, cardId, on);
+    app.refresh({ preserveScroll: true });
+  },
+
+  'plan-load-more'(el, event, app) {
+    const plan = getPlanUi(app);
+    plan.limit += 20;
+    app.refresh({ preserveScroll: true });
+  },
+
+  'plan-clear-queue'(el, event, app) {
+    const plan = getPlanUi(app);
+    const queue = el.dataset.queue === 'evening' || el.dataset.queue === 'morning' ? el.dataset.queue : plan.queue;
+    const summary = store.getQueueSummary(queue);
+    if (!summary.total) return;
+    store.clearQueue(queue);
+    app.refresh({ preserveScroll: true });
+    toast(`${queue === 'morning' ? 'Morning' : 'Evening'} queue cleared.`, { tone: 'default' });
+  },
+
+  'open-schedule-import'(el, event, app) {
+    openScheduleModal(app);
+  },
+
+  'start-plan-queue'(el, event, app) {
+    const queue = el.dataset.queue === 'evening' ? 'evening' : 'morning';
+    if (!store.getQueueSummary(queue).total) return;
+    app.startSession({ kind: queue, queue });
+  },
+
+  async 'delete-source'(el, event, app) {
+    const sourceId = el.dataset.source;
+    const source = store.getState().sources.find((s) => s.id === sourceId);
+    if (!source) return;
+    const count = store.getState().cards.filter((c) => c.sourceId === sourceId).length;
+    const deckPath = store.getDeckPath(source.deckId) || source.deckId;
+    const ok = await confirmDialog({
+      title: 'Delete this source?',
+      message: `Delete “${source.name}” and its ${pluralize(count, 'card')} from ${deckPath}? Progress on those cards will be lost. Other sources are not affected.`,
+      confirmLabel: 'Delete source',
+      tone: 'danger',
+      iconName: 'trash',
+    });
+    if (!ok) return;
+    store.deleteSource(sourceId);
+    app.refresh({ preserveScroll: true });
+    toast(`Deleted ${pluralize(count, 'card')} from ${source.name}.`, { tone: 'default' });
+  },
+
+  async 'export-backup'(el, event, app) {
+    const payload = store.buildBackup();
+    const filename = `lumen-backup-${dayKey()}.json`;
+    const json = JSON.stringify(payload, null, 2);
+    // On phones/tablets, the native share sheet makes it easy to save to Files
+    // or AirDrop. Desktop browsers get a normal file download below.
+    try {
+      const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+      const file = new File([json], filename, { type: 'application/json' });
+      if (coarse && navigator.canShare && navigator.share && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: 'Lumen backup' });
+        toast('Backup shared.', { tone: 'success' });
+        return;
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return; // user closed the share sheet
+      // otherwise fall through to the download
+    }
+    try {
+      triggerBackupDownload(payload);
+      toast('Backup exported. Keep it somewhere safe.', { tone: 'success' });
+    } catch (err) {
+      toast('Could not export the backup on this browser.', { tone: 'error' });
+    }
+  },
+
+  'import-backup'(el, event, app) {
+    const input = app.els.view.querySelector('#backup-file-input');
+    if (input) {
+      input.value = '';
+      input.click();
+    }
+  },
+
+  async 'reset-progress'(el, event, app) {
+    if (!store.getState().cards.length) return;
+    const ok = await confirmDialog({
+      title: 'Reset all progress?',
+      message: 'Every card becomes new again, and your review history and streak are cleared. Your notes and Morning/Evening assignments stay. This cannot be undone.',
+      confirmLabel: 'Reset progress',
+      tone: 'danger',
+      iconName: 'rotateCcw',
+    });
+    if (!ok) return;
+    store.resetProgress();
+    app.refresh({ preserveScroll: true });
+    toast('Progress reset. Every card is new again.', { tone: 'success' });
+  },
+
+  async 'delete-all'(el, event, app) {
+    const state = store.getState();
+    if (!state.cards.length && !state.sources.length) return;
+    const ok = await confirmDialog({
+      title: 'Delete all data?',
+      message: 'This permanently removes all imported cards, sources, queue assignments, and progress from this device. Export a backup first if you might want them later.',
+      confirmLabel: 'Delete everything',
+      tone: 'danger',
+      iconName: 'trash',
+    });
+    if (!ok) return;
+    store.clearAllData();
+    app.resetUiAfterDataChange();
+    app.applyTheme();
+    app.navigate('home');
+    toast('All data deleted.', { tone: 'default' });
+  },
+};
+
+/* ---------------------------------- go ------------------------------------ */
+
+App.boot().catch((err) => {
+  console.error('[Lumen] Failed to start:', err);
+  const view = document.getElementById('view');
+  if (view) {
+    view.innerHTML = `
+      <div class="boot-error">
+        ${brandMark()}
+        <h1>Lumen could not start</h1>
+        <p>Reload the page to try again. If the problem continues, clear this site’s data in your browser settings.</p>
+        <button type="button" class="btn btn-primary" onclick="location.reload()">Reload</button>
+      </div>`;
+  }
+});
+
+// Helpful for debugging in the browser console and for the test page.
+window.__lumen = { app: App, store, version: APP_VERSION };

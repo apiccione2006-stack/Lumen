@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Lumen · Obsidian Flashcards</title>
+  <meta name="description" content="Lumen is a calm, offline-ready flashcard PWA for Obsidian Markdown notes, with Morning &amp; Evening queues and adaptive four-color spaced repetition.">
+  <meta name="application-name" content="Lumen">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#F6F5F1">
+  <meta name="format-detection" content="telephone=no">
+
+  <!-- iOS / iPadOS “Add to Home Screen” -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Lumen">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="./icons/favicon-16.png">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="manifest" href="./manifest.webmanifest">
+
+  <!-- Apply the saved/system theme before first paint (no flash). -->
+  <script>
+    (function () {
+      try {
+        var pref = localStorage.getItem('lumen-theme') || 'auto';
+        var dark = pref === 'dark' || (pref === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        document.documentElement.dataset.themePref = pref;
+        document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', dark ? '#0C0E15' : '#F6F5F1');
+      } catch (e) {}
+    })();
+  </script>
+
+  <!-- Local KaTeX bundle: math renders offline, with no third-party requests. -->
+  <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="./css/styles.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <main id="view" class="view" tabindex="-1">
+      <div class="boot" id="boot-screen" role="status" aria-live="polite">
+        <div class="boot__mark" aria-hidden="true">
+          <span></span><span></span>
+        </div>
+        <p class="boot__title">Lumen</p>
+        <p class="boot__text">Loading your decks…</p>
+      </div>
+    </main>
+    <nav id="tabbar" class="tabbar" aria-label="Primary"></nav>
+  </div>
+
+  <!-- Study overlay, modal dialogs, toasts and screen-reader announcements -->
+  <div id="session-root"></div>
+  <div id="modal-root"></div>
+  <div id="toast-root" role="status" aria-live="polite"></div>
+  <div id="sr-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <noscript>
+    <div class="noscript">Lumen needs JavaScript to run. Enable JavaScript in Settings → Safari and reload this page.</div>
+  </noscript>
+
+  <script defer src="./vendor/katex/katex.min.js"></script>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
