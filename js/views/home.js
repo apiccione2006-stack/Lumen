@@ -4,30 +4,48 @@
 
 import * as store from '../store.js';
 import { icon, brandMark } from '../icons.js';
-import { escapeHtml, formatLongDate, greetingForHour, hashString } from '../utils.js';
+import { renderExtraPlanRow } from '../extraPlanUi.js';
+import { escapeHtml, formatLongDate, greetingForHour, hashString, pluralize } from '../utils.js';
 
 function quickCard({ queue, summary, totalCards }) {
   const isMorning = queue === 'morning';
-  const toReview = summary.toReview;
-
+  let number = summary.toReview;
   let unit;
-  if (isMorning) unit = toReview === 1 ? 'card to learn or retry' : 'cards to learn or retry';
-  else unit = toReview === 1 ? 'known card to review' : 'known cards to review';
-
   let detail;
-  if (!totalCards) detail = isMorning ? 'New cards & Red retries' : 'Known cards due for review';
-  else if (!summary.total) detail = isMorning ? 'No new or Red cards right now' : 'No known cards yet';
-  else if (toReview === 0) {
-    detail = isMorning
-      ? `No new cards or Red retries due · ${summary.total} later`
-      : `All caught up · ${summary.total} known cards`;
-  } else if (isMorning) {
-    const parts = [];
-    if (summary.new) parts.push(`${summary.new} new`);
-    if (summary.due) parts.push(`${summary.due} Red to retry`);
-    detail = parts.join(' · ');
+
+  if (isMorning) {
+    // Morning never auto-includes new cards: Red retries (if any) are the
+    // fixed count, and the user chooses which subjects add new cards.
+    const red = summary.due;
+    const fresh = summary.new;
+    const later = summary.future || 0;
+    if (!totalCards) {
+      number = 0;
+      unit = 'cards to learn or retry';
+      detail = 'New cards & Red retries';
+    } else if (red > 0) {
+      number = red;
+      unit = red === 1 ? 'Red card to retry' : 'Red cards to retry';
+      detail = fresh > 0
+        ? `Always included · choose subjects for ${pluralize(fresh, 'new card')}`
+        : `Always included${later > 0 ? ` · ${pluralize(later, 'more retry')} later` : ' · no new cards waiting'}`;
+    } else if (fresh > 0) {
+      number = fresh;
+      unit = fresh === 1 ? 'new card available' : 'new cards available';
+      detail = 'Choose the subjects you want to add';
+    } else {
+      number = 0;
+      unit = 'no Red retries due';
+      detail = later > 0
+        ? `${pluralize(later, 'Red card')} scheduled for a later morning`
+        : 'No Red retries or new cards right now';
+    }
   } else {
-    detail = `${summary.due} due · ${summary.total} known cards`;
+    unit = number === 1 ? 'known card to review' : 'known cards to review';
+    if (!totalCards) detail = 'Known cards due for review';
+    else if (!summary.total) detail = 'No known cards yet';
+    else if (number === 0) detail = `All caught up · ${summary.total} known cards`;
+    else detail = `${summary.due} due · ${summary.total} known cards`;
   }
 
   const aria = `${isMorning ? 'Morning' : 'Evening'} Session. ${detail}. Start now.`;
@@ -41,7 +59,7 @@ function quickCard({ queue, summary, totalCards }) {
         <span class="quick-card__go" aria-hidden="true">${icon('arrowRight', '', 20)}</span>
       </span>
       <span class="quick-card__main">
-        <span class="quick-card__number">${toReview}</span>
+        <span class="quick-card__number">${number}</span>
         <span class="quick-card__unit">${unit}</span>
       </span>
       <span class="quick-card__detail">${escapeHtml(detail)}</span>
@@ -75,7 +93,7 @@ function welcomeBlock() {
       <div class="welcome-card__copy">
         <span class="eyebrow">Your Obsidian companion</span>
         <h2 id="welcome-title">Bring your notes.<br>Keep the flow.</h2>
-        <p>Import Markdown notes from Obsidian and Lumen turns <code>?</code> and <code>::</code> cards into a touch-first review app with adaptive 4-color scheduling, smart Morning &amp; Evening sessions, folder grouping, and offline support.</p>
+        <p>Import Markdown notes from Obsidian and Lumen turns <code>?</code> and <code>::</code> cards into a touch-first review app with adaptive 4-color scheduling, smart Morning &amp; Evening sessions, a review Calendar with extra planning, folder grouping, and offline support.</p>
         <div class="welcome-card__actions">
           <button type="button" class="btn btn-primary btn-lg" data-action="open-import">${icon('upload', '', 20)} Import flashcards</button>
           <button type="button" class="btn btn-secondary btn-lg" data-action="load-sample">${icon('sparkles', '', 20)} Try a sample deck</button>
@@ -88,7 +106,7 @@ function welcomeBlock() {
         </div>
         <div class="welcome-step">
           <span class="welcome-step__num">2</span>
-          <div><strong>One deck, two smart sessions</strong><p><b>Morning</b> teaches new cards and retries Red ones. <b>Evening</b> reviews only the cards you already know (Orange, Yellow, Green).</p></div>
+          <div><strong>One deck, two smart sessions</strong><p><b>Morning</b> always retries Red cards and lets you choose which subjects add their new cards. <b>Evening</b> reviews only the cards you already know (Orange, Yellow, Green).</p></div>
         </div>
         <div class="welcome-step">
           <span class="welcome-step__num">3</span>
@@ -108,15 +126,31 @@ export function renderHome() {
   const totalCards = state.cards.length;
   const roots = derived.rootIds.map((id) => derived.decks.get(id)).filter(Boolean);
   const pending = morning.toReview + evening.toReview;
+  const todayPlans = store.getExtraPlansOn(derived.today);
+  const pendingExtras = todayPlans.filter((plan) => !plan.doneAt).length;
 
   let subline;
   if (!totalCards) subline = 'Turn your Obsidian notes into quick daily reviews.';
+  else if (pending > 0 && pendingExtras > 0) subline = 'Your smart sessions and planned extras are ready.';
+  else if (pendingExtras > 0) subline = 'You have extra reviews planned for today.';
   else if (pending > 0) subline = 'Your smart sessions are ready. Pick one and begin.';
   else subline = 'Everything due is caught up.';
 
   const streakPill = stats.streak > 0
     ? `<span class="streak-pill">${icon('flame', '', 14)} ${stats.streak}-day streak</span>`
     : '';
+
+  const extrasToday = totalCards && todayPlans.length ? `
+    <section class="home-extras panel" aria-labelledby="home-extras-title">
+      <div class="section-head">
+        <div>
+          <h2 id="home-extras-title">Extra reviews planned today</h2>
+          <p>Added alongside your algorithmic Morning and Evening sessions.</p>
+        </div>
+        <button type="button" class="link-btn" data-action="navigate" data-tab="calendar">Calendar ${icon('chevronRight', '', 17)}</button>
+      </div>
+      <div class="extra-plan-list">${todayPlans.map((plan) => renderExtraPlanRow(plan, { today: derived.today })).join('')}</div>
+    </section>` : '';
 
   const dashboard = totalCards > 0 ? `
     <section class="today-strip" aria-label="Today at a glance">
@@ -167,6 +201,8 @@ export function renderHome() {
         ${quickCard({ queue: 'morning', summary: morning, totalCards })}
         ${quickCard({ queue: 'evening', summary: evening, totalCards })}
       </section>
+
+      ${extrasToday}
 
       ${dashboard}
     </div>`;

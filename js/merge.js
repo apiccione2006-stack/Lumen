@@ -24,7 +24,10 @@
  * store.applySyncedState().
  */
 
+import { EXTRA_PLAN_MODES } from './extraPlans.js';
+
 const MAX_REVIEW_LOG = 5000;
+const MAX_EXTRA_PLANS = 500;
 
 function num(value) {
   const n = Number(value);
@@ -46,6 +49,45 @@ export function stableStringify(value) {
   if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item)).join(',')}]`;
   const keys = Object.keys(value).filter((key) => value[key] !== undefined).sort();
   return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`;
+}
+
+/**
+ * Extra calendar plans are independent shared records: union by id, newest
+ * updatedAt wins, deleted records remain as tombstones so deletions sync.
+ */
+function mergeExtraPlans(l, r) {
+  const byId = new Map();
+  const add = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const p of list) {
+      if (!p || typeof p !== 'object' || typeof p.id !== 'string' || !p.id) continue;
+      if (typeof p.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(p.date)) continue;
+      if (!EXTRA_PLAN_MODES.includes(p.mode)) continue;
+      const createdAt = num(p.createdAt);
+      const rec = {
+        id: p.id,
+        date: p.date,
+        mode: p.mode,
+        deckId: typeof p.deckId === 'string' && p.deckId.trim() ? p.deckId.trim() : null,
+        createdAt,
+        updatedAt: Math.max(createdAt, num(p.updatedAt)),
+        doneAt: num(p.doneAt) || null,
+        deletedAt: num(p.deletedAt),
+      };
+      const prev = byId.get(rec.id);
+      if (!prev
+        || rec.updatedAt > prev.updatedAt
+        || (rec.updatedAt === prev.updatedAt && rec.deletedAt > prev.deletedAt)
+        || (rec.updatedAt === prev.updatedAt && rec.deletedAt === prev.deletedAt && stableStringify(rec) > stableStringify(prev))) {
+        byId.set(rec.id, rec);
+      }
+    }
+  };
+  add(l.extraPlans);
+  add(r.extraPlans);
+  return [...byId.values()]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+    .slice(-MAX_EXTRA_PLANS);
 }
 
 function maxTombstones(local, remote) {
@@ -220,6 +262,7 @@ export function mergeStates(local, remote) {
     deckSettings,
     schedule,
     reviewLog,
+    extraPlans: mergeExtraPlans(l, r),
     updatedAt: Math.max(num(l.updatedAt), num(r.updatedAt)),
     meta,
     tombstones,

@@ -9,6 +9,7 @@ import * as parser from '../js/parser.js';
 import * as md from '../js/markdown.js';
 import { mergeStates, stableStringify } from '../js/merge.js';
 import { parseRepoInput, normalizeToken, normalizeSyncConfig, toBase64Utf8, fromBase64Utf8 } from '../js/github.js';
+import { buildMonthCells, getDayCards, shiftMonthKey, summarizeHistory } from '../js/calendarModel.js';
 
 const results = [];
 let group = 'General';
@@ -232,6 +233,25 @@ test('frontmatter tag + Q/A + :: cards, SR comments stripped, seeds parsed', () 
   includes(src.cards[2].back, '`x::y`');
   eq(src.cards[3].seed, { due: '2026-12-20', interval: 0, ease: 230 });
   excludes(src.cards[0].back, '<!--SR', 'SR comments must be removed');
+});
+
+test('inline :: cards keep same-line SR seeds and strip comments', () => {
+  const text = 'A1 :: B1 <!--SR:!2026-12-19,2,250-->\n\nA2 :: B2 <!--SR:!2026-12-20,0,230-->\n\nA3 :: B3';
+  const src = parser.parseSource({ text, fileName: 'Inline.md', fallbackDeck: 'X' });
+  eq(src.cards.length, 3);
+  eq(src.cards[0].front, 'A1');
+  eq(src.cards[0].back, 'B1');
+  eq(src.cards[0].seed, { due: '2026-12-19', interval: 2, ease: 250 });
+  eq(src.cards[1].seed, { due: '2026-12-20', interval: 0, ease: 230 });
+  eq(src.cards[2].seed, null);
+  excludes(src.cards.map((c) => `${c.front}${c.back}`).join(' '), '<!--SR', 'SR comments must be removed');
+});
+
+test('inline :: card with a standalone following SR comment keeps the seed', () => {
+  const src = parser.parseSource({ text: 'Only front :: Only back\n<!--SR:!2026-12-21,1,240-->', fileName: 'Solo.md', fallbackDeck: 'X' });
+  eq(src.cards.length, 1);
+  eq(src.cards[0].back, 'Only back');
+  eq(src.cards[0].seed, { due: '2026-12-21', interval: 1, ease: 240 });
 });
 
 test('inline deck tag on its own line (no frontmatter)', () => {
@@ -512,6 +532,7 @@ function makeState(over = {}) {
     deckSettings: {},
     schedule: { morning: { decks: ['deck'], cards: [] }, evening: { decks: ['deck'], cards: [] } },
     reviewLog: [],
+    extraPlans: [],
     updatedAt: T,
     meta,
     tombstones: { cards: {}, sources: {} },
@@ -688,6 +709,68 @@ test('token and config normalization strips whitespace and validates branch', ()
   const cfg = normalizeSyncConfig({ token: ' github_pat_x ', owner: 'me', repo: 'lumen-sync', branch: '' });
   eq(cfg, { token: 'github_pat_x', owner: 'me', repo: 'lumen-sync', branch: 'main', path: 'lumen-sync.json' });
   eq(normalizeSyncConfig({ token: 'x', owner: 'me', repo: 'r', branch: 'bad branch' }), null);
+});
+
+/* =============================== calendar ================================ */
+
+section('Calendar — history & extra plans');
+
+test('month helpers shift across years and build a Monday-first grid', () => {
+  eq(shiftMonthKey('2026-12', 1), '2027-01');
+  eq(shiftMonthKey('2026-01', -1), '2025-12');
+  const cells = buildMonthCells('2026-12', '2026-12-18');
+  eq(cells.length, 35); // Dec 2026 starts on Tuesday: 1 pad + 31 days = 32 → 5 rows
+  eq(cells[0], null);
+  eq(cells[1].dayKey, '2026-12-01');
+  eq(cells[1].isToday, false);
+  eq(cells[18].dayKey, '2026-12-18');
+  eq(cells[18].isToday, true);
+  eq(cells[18].isFuture, false);
+  eq(cells[19].dayKey, '2026-12-19');
+  eq(cells[19].isFuture, true);
+});
+
+test('history aggregation counts reviews, unique cards and ratings per day', () => {
+  const log = [
+    { d: '2026-12-17', t: 1, r: 'green', c: 'c1' },
+    { d: '2026-12-18', t: 2, r: 'red', c: 'c1' },
+    { d: '2026-12-18', t: 3, r: 'yellow', c: 'c2' },
+    { d: '2026-12-18', t: 4, r: 'yellow', c: 'c1' },
+    { d: '2026-12-18', t: 5, r: 'green', c: 'c3' },
+  ];
+  const days = summarizeHistory(log);
+  eq(days['2026-12-17'], { total: 1, unique: 1, ratings: { red: 0, orange: 0, yellow: 0, green: 1 } });
+  eq(days['2026-12-18'], { total: 4, unique: 3, ratings: { red: 1, orange: 0, yellow: 2, green: 1 } });
+  const cards = getDayCards(log, '2026-12-18');
+  eq(cards.map((c) => [c.id, c.count, c.lastRating]), [['c3', 1, 'green'], ['c1', 2, 'yellow'], ['c2', 1, 'yellow']]);
+});
+
+test('mergeStates unions extra plans, keeps newest edits and deleted tombstones', () => {
+  const local = makeState({
+    updatedAt: T + 200,
+    extraPlans: [
+      { id: 'p1', date: '2026-12-20', mode: 'all', deckId: 'deck', createdAt: T, updatedAt: T + 100, doneAt: null, deletedAt: 0 },
+      { id: 'p2', date: '2026-12-21', mode: 'known', deckId: null, createdAt: T, updatedAt: T + 100, doneAt: null, deletedAt: 0 },
+    ],
+  });
+  const remote = makeState({
+    updatedAt: T + 300,
+    extraPlans: [
+      { id: 'p1', date: '2026-12-20', mode: 'all', deckId: 'deck', createdAt: T, updatedAt: T + 50, doneAt: null, deletedAt: 0 },
+      { id: 'p2', date: '2026-12-21', mode: 'known', deckId: null, createdAt: T, updatedAt: T + 200, doneAt: T + 200, deletedAt: 0 },
+      { id: 'p3', date: '2026-12-22', mode: 'learning', deckId: null, createdAt: T, updatedAt: T + 100, doneAt: null, deletedAt: 0 },
+    ],
+  });
+  const plans = mergeStates(local, remote).extraPlans;
+  eq(plans.map((p) => p.id), ['p1', 'p2', 'p3']);
+  eq(plans[1].doneAt, T + 200);
+  const deleted = makeState({
+    updatedAt: T + 400,
+    extraPlans: [{ id: 'p3', date: '2026-12-22', mode: 'learning', deckId: null, createdAt: T, updatedAt: T + 400, doneAt: null, deletedAt: T + 400 }],
+  });
+  const merged = mergeStates(remote, deleted).extraPlans.find((p) => p.id === 'p3');
+  eq(merged.deletedAt, T + 400);
+  eq(mergeStates(deleted, remote).extraPlans.find((p) => p.id === 'p3').deletedAt, T + 400, 'tombstone wins regardless of argument order');
 });
 
 test('UTF-8 base64 round-trip keeps accents, math symbols and emoji', () => {

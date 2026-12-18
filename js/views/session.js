@@ -29,6 +29,7 @@ import { RATINGS, dayKey, previewIntervals, daysBetween } from '../scheduler.js'
 import { icon } from '../icons.js';
 import { openModal } from '../ui.js';
 import { loadSessionPrefs, saveSessionPrefs, shuffledCopy } from '../sessionPrefs.js';
+import { extraPlanModeMeta } from '../extraPlans.js';
 import { escapeHtml, pluralize, formatRelativeDay, cx } from '../utils.js';
 
 const RATING_META = {
@@ -90,6 +91,8 @@ export class SessionController {
     this.includeAll = false;
     this.scopeDeckId = null;
     this.baseDeckIds = [];
+    this.morningSubjects = [];
+    this.planId = null;
     this.shuffle = false;
     this.stats = null;
     this.drag = null;
@@ -112,21 +115,40 @@ export class SessionController {
 
   open(opts = {}) {
     this._resetRuntime();
-    const kind = ['morning', 'evening', 'decks'].includes(opts.kind) ? opts.kind : 'decks';
+    const derived = store.getDerived();
+    const kind = ['morning', 'evening', 'decks', 'extra'].includes(opts.kind) ? opts.kind : 'decks';
     const includeAll = !!opts.includeAll;
-    const scopeDeckId = opts.scopeDeckId || null;
-    const shuffle = opts.shuffle !== undefined ? opts.shuffle === true : loadSessionPrefs().shuffle;
+    const prefs = loadSessionPrefs();
+    const shuffle = opts.shuffle !== undefined ? opts.shuffle === true : prefs.shuffle;
+    // Morning: Red retries are always included; new cards ONLY from the
+    // subjects the user explicitly chose for THIS session. Never auto-add all
+    // and never reuse a previous morning's selection.
+    const morningSubjects = kind === 'morning'
+      ? [...new Set(Array.isArray(opts.morningSubjects) ? opts.morningSubjects : [])].filter((id) => derived.decks.has(id))
+      : [];
+    const scopeDeckId = kind === 'morning' ? null : (opts.scopeDeckId || null);
     const baseDeckIds = kind === 'decks' ? [...new Set(opts.deckIds || [])] : [];
-    const plan = kind === 'morning' || kind === 'evening'
-      ? store.getQueueSession(kind, { includeAll, scopeDeckId })
-      : store.getDecksSession(baseDeckIds, { includeAll, scopeDeckId });
+    const planId = kind === 'extra' && typeof opts.planId === 'string' ? opts.planId : null;
+    const plan = kind === 'morning'
+      ? store.getQueueSession('morning', { includeAll, scopeDeckId: null, morningSubjects })
+      : kind === 'evening'
+        ? store.getQueueSession('evening', { includeAll, scopeDeckId })
+        : kind === 'extra'
+          ? store.getExtraSession(planId, { scopeDeckId })
+          : store.getDecksSession(baseDeckIds, { includeAll, scopeDeckId });
 
     this.active = true;
-    this.opts = { ...opts, kind, includeAll, scopeDeckId, shuffle };
+    this.opts = {
+      ...opts, kind, includeAll, scopeDeckId, shuffle,
+      ...(kind === 'morning' ? { morningSubjects } : {}),
+      ...(kind === 'extra' ? { planId } : {}),
+    };
     this.kind = kind;
     this.includeAll = includeAll;
     this.scopeDeckId = scopeDeckId;
     this.baseDeckIds = baseDeckIds;
+    this.morningSubjects = morningSubjects;
+    this.planId = planId;
     this.shuffle = shuffle;
     this.planInfo = plan;
     this._returnTab = this.app.ui.tab || 'home';
@@ -145,6 +167,12 @@ export class SessionController {
     if (kind === 'morning' || kind === 'evening') {
       this.title = `${QUEUE_LABEL[kind]} Session`;
       this.subtitle = includeAll ? 'Study ahead' : (kind === 'morning' ? 'New cards & Red retries' : 'Known cards due');
+    } else if (kind === 'extra') {
+      const extraPlan = store.getExtraPlan(planId);
+      const meta = extraPlanModeMeta(extraPlan?.mode || 'all');
+      const scopeLabel = extraPlan?.deckId ? (store.getDeckPath(extraPlan.deckId) || extraPlan.deckId) : 'All subjects';
+      this.title = 'Extra Review';
+      this.subtitle = `${meta.short} · ${scopeLabel}`;
     } else {
       const derived = store.getDerived();
       const ids = baseDeckIds.filter((id) => derived.decks.has(id));
@@ -208,8 +236,14 @@ export class SessionController {
 
   /** Eligible remaining cards for this session type, optionally narrowed to a folder. */
   _planIdsFor(scopeDeckId, includeAll = this.includeAll) {
-    if (this.kind === 'morning' || this.kind === 'evening') {
-      return store.getQueueSession(this.kind, { includeAll, scopeDeckId }).ids;
+    if (this.kind === 'morning') {
+      return store.getQueueSession('morning', { includeAll, morningSubjects: this.morningSubjects }).ids;
+    }
+    if (this.kind === 'evening') {
+      return store.getQueueSession('evening', { includeAll, scopeDeckId }).ids;
+    }
+    if (this.kind === 'extra') {
+      return store.getExtraSession(this.planId, { scopeDeckId }).ids;
     }
     return store.getDecksSession(this.baseDeckIds, { includeAll, scopeDeckId }).ids;
   }
@@ -247,7 +281,7 @@ export class SessionController {
             <span class="session-sub" id="session-sub">${escapeHtml(this.subtitle)}</span>
           </div>
           ${showProgress
-            ? `<button type="button" class="session-folder-btn" data-session-action="folders" aria-label="Folders and shuffle" title="Folders &amp; shuffle (F)">${icon('folder', '', 18)}<span id="session-position" aria-live="off">1 / ${this.initialCount}</span></button>`
+            ? `<button type="button" class="session-folder-btn" data-session-action="folders" aria-label="${this.kind === 'morning' ? 'Morning subjects and shuffle' : 'Folders and shuffle'}" title="${this.kind === 'morning' ? 'Morning subjects &amp; shuffle' : 'Folders &amp; shuffle'} (F)">${icon('folder', '', 18)}<span id="session-position" aria-live="off">1 / ${this.initialCount}</span></button>`
             : '<span class="session-count"></span>'}
         </header>
         ${showProgress ? `
@@ -601,8 +635,101 @@ export class SessionController {
 
   /* ------------------------- folders & shuffle sheet ----------------------- */
 
+  /** Morning sheet: Red retries are fixed; choose which subjects add new cards + shuffle. */
+  _openMorningSheet() {
+    const derived = store.getDerived();
+    const red = store.getQueueSummary('morning', { includeAll: this.includeAll, morningSubjects: [] });
+    const redRemaining = this.includeAll ? red.total : red.toReview;
+    const rows = derived.rootIds
+      .map((id) => derived.decks.get(id))
+      .filter(Boolean)
+      .map((deck) => ({ deck, newCount: store.getQueueSummary('morning', { scopeDeckId: deck.id }).new }))
+      .filter((row) => row.newCount > 0);
+    const validNewIds = new Set(rows.map((row) => row.deck.id));
+    const previous = this.morningSubjects.filter((id) => validNewIds.has(id));
+    let selected = new Set(previous);
+    let draftShuffle = !!this.shuffle;
+    const selectedNewCount = () => rows.reduce((sum, row) => sum + (selected.has(row.deck.id) ? row.newCount : 0), 0);
+    const total = () => redRemaining + selectedNewCount();
+
+    const renderList = () => rows.map(({ deck, newCount }) => {
+      const on = selected.has(deck.id);
+      const name = escapeHtml(deck.name);
+      return `
+        <button type="button" class="morning-subject${on ? ' is-selected' : ''}" data-morning-subject="${escapeHtml(deck.id)}" role="checkbox" aria-checked="${on}">
+          <span class="morning-check" aria-hidden="true">${on ? icon('check', '', 15) : ''}</span>
+          <span class="morning-subject__icon" aria-hidden="true">${icon('folder', '', 18)}</span>
+          <span class="morning-subject__copy">
+            <strong>${name}</strong>
+            <small>${deck.childIds.length} ${deck.childIds.length === 1 ? 'sub-folder' : 'sub-folders'} · ${pluralize(newCount, 'new card')} left</small>
+          </span>
+          <span class="folder-row__count">${newCount}</span>
+        </button>`;
+    }).join('');
+
+    const modal = openModal({
+      title: 'Morning subjects & shuffle',
+      subtitle: 'Red retries are always included. Change which subjects add their new cards, or shuffle inside each subject. Nothing is mixed between subjects.',
+      size: 'md',
+      className: 'modal--morning',
+      content: `
+        <div class="morning-fixed">
+          <span class="morning-fixed__icon" aria-hidden="true">${icon('rotateCcw', '', 19)}</span>
+          <div class="morning-fixed__copy">
+            <strong>${redRemaining ? `${pluralize(redRemaining, 'Red card')} always included` : 'No Red retries remaining'}</strong>
+            <span>${redRemaining ? 'Red retries cannot be removed from the Morning Session.' : (red.future ? `${pluralize(red.future, 'Red card')} scheduled for a later morning.` : 'No Red retry is waiting right now.')}</span>
+          </div>
+          ${redRemaining ? `<span class="folder-row__count">${redRemaining}</span>` : ''}
+        </div>
+        ${rows.length ? `
+          <p class="morning-pick-label">Add new cards from these subjects</p>
+          <div class="morning-subject-list" id="morning-session-subjects" role="group" aria-label="Subjects with new cards">${renderList()}</div>` : '<div class="mini-empty" style="margin-top:12px">No new cards are left to choose from.</div>'}
+        <label class="switch-row morning-shuffle-switch">
+          <input type="checkbox" id="morning-sheet-shuffle"${draftShuffle ? ' checked' : ''}>
+          <span class="switch" aria-hidden="true"></span>
+          <span class="switch-row__copy"><strong>Shuffle within each subject</strong><small>Randomises cards only inside the same subject. Subjects are never mixed.</small></span>
+        </label>
+        <p class="field-hint">Applying restarts this session with the cards still remaining. Cards already rated keep their new schedule.</p>`,
+      footer: `<button type="button" class="btn btn-secondary" data-morning-cancel>Cancel</button><button type="button" class="btn btn-primary" data-morning-apply></button>`,
+    });
+
+    const listEl = modal.body.querySelector('#morning-session-subjects');
+    const applyBtn = modal.footer.querySelector('[data-morning-apply]');
+    const updateFooter = () => {
+      const count = total();
+      applyBtn.disabled = count === 0;
+      applyBtn.innerHTML = `${icon('shuffle', '', 17)} Apply &amp; restart · ${pluralize(count, 'card')}`;
+    };
+    const redraw = () => {
+      if (listEl) listEl.innerHTML = renderList();
+      updateFooter();
+    };
+
+    modal.body.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-morning-subject]');
+      if (!btn) return;
+      const id = btn.dataset.morningSubject;
+      if (selected.has(id)) selected.delete(id); else selected.add(id);
+      redraw();
+    });
+    modal.body.addEventListener('change', (event) => {
+      if (event.target.id === 'morning-sheet-shuffle') draftShuffle = event.target.checked;
+    });
+    modal.footer.addEventListener('click', (event) => {
+      if (event.target.closest('[data-morning-cancel]')) { modal.close('cancel'); return; }
+      if (!event.target.closest('[data-morning-apply]') || applyBtn.disabled) return;
+      const subjects = rows.filter((row) => selected.has(row.deck.id)).map((row) => row.deck.id);
+      const changed = subjects.join('|') !== previous.join('|') || draftShuffle !== !!this.shuffle;
+      saveSessionPrefs({ shuffle: draftShuffle });
+      modal.close('apply');
+      if (changed) this.restart({ morningSubjects: subjects, shuffle: draftShuffle });
+    });
+    updateFooter();
+  }
+
   openFolders() {
     if (!this.active || this.mode !== 'cards' || this.busy) return;
+    if (this.kind === 'morning') { this._openMorningSheet(); return; }
     const derived = store.getDerived();
 
     // Remaining cards eligible for this session across every folder in scope.
@@ -735,12 +862,19 @@ export class SessionController {
 
     if (kind === 'morning') {
       if (!total) {
-        title = 'No new cards to learn';
-        text = 'Morning teaches new cards and retries cards rated Red. Import notes or add cards to get started; known cards are reviewed in the Evening.';
-        primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="plan-queue" data-session-primary>${icon('calendar', '', 19)} Open Plan</button>`;
+        const anyNew = store.getQueueSummary('morning').new;
+        if (anyNew > 0) {
+          title = 'Choose subjects for this morning';
+          text = 'No Red retries are due and no subject is selected for new cards. Pick one or more subjects to add their new cards to Morning.';
+          primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="choose-morning" data-session-primary>${icon('sun', '', 19)} Choose subjects</button>`;
+        } else {
+          title = 'No new cards to learn';
+          text = 'Morning retries Red cards and lets you choose subjects to add new cards. Import notes or add cards to get started; known cards are reviewed in the Evening.';
+          primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="plan-queue" data-session-primary>${icon('calendar', '', 19)} Open Plan</button>`;
+        }
       } else if (!plan.availableCount) {
-        title = 'No new cards or Red retries yet';
-        text = `Everything new here has been learned already.${nextLine ? ` ${nextLine}` : ''}`;
+        title = 'No Red retries due yet';
+        text = `Your Red retries are scheduled for a later morning.${nextLine ? ` ${nextLine}` : ''}`;
         primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="study-ahead" data-session-primary>${icon('play', '', 19)} Study ${pluralize(total, 'card')} ahead</button>`;
       } else {
         title = 'You’re all caught up';
@@ -761,6 +895,11 @@ export class SessionController {
         text = `No known cards are due${scopeLabel} right now.${nextLine ? ` ${nextLine}` : ''}`;
         primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="study-ahead" data-session-primary>${icon('play', '', 19)} Study ${pluralize(total, 'card')} ahead</button>`;
       }
+    } else if (kind === 'extra') {
+      title = 'No cards in this planned review';
+      text = 'The planned folder is empty, its cards were removed, or no card matches this review type. Edit or delete this plan in Calendar.';
+      primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="exit" data-session-primary>${icon('arrowLeft', '', 19)} Go back</button>`;
+      secondary = '';
     } else if (!total) {
       title = 'No cards in this selection';
       text = 'Pick another deck or import some notes to start reviewing.';
@@ -772,7 +911,7 @@ export class SessionController {
       primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="study-ahead" data-session-primary>${icon('play', '', 19)} Study ${pluralize(total, 'card')} ahead</button>`;
     }
 
-    const iconName = kind === 'morning' ? 'sun' : kind === 'evening' ? 'moon' : 'circleCheck';
+    const iconName = kind === 'morning' ? 'sun' : kind === 'evening' ? 'moon' : kind === 'extra' ? 'calendar' : 'circleCheck';
 
     this.root.innerHTML = `
       <div class="session-inner session-inner--special">
@@ -798,6 +937,7 @@ export class SessionController {
   /* -------------------------------- finish --------------------------------- */
 
   _finish() {
+    if (this.kind === 'extra' && this.planId && this.initialCount > 0) store.completeExtraPlan(this.planId);
     this.mode = 'finish';
     this.busy = false;
     this.flipped = false;
@@ -810,22 +950,34 @@ export class SessionController {
 
     const otherQueue = this.kind === 'morning' ? 'evening' : this.kind === 'evening' ? 'morning' : null;
     let otherButton = '';
-    if (otherQueue) {
-      const other = store.getQueueSummary(otherQueue);
+    if (otherQueue === 'morning') {
+      const other = store.getQueueSummary('morning');
+      if (other.new > 0) {
+        otherButton = `<button type="button" class="btn btn-secondary btn-lg" data-session-action="choose-morning">${icon('sun', '', 19)} Morning · choose subjects (${other.new} new)</button>`;
+      } else if (other.toReview > 0) {
+        otherButton = `<button type="button" class="btn btn-secondary btn-lg" data-session-action="start-other" data-queue="morning">${icon('sun', '', 19)} Start Morning Session · ${other.toReview}</button>`;
+      }
+    } else if (otherQueue === 'evening') {
+      const other = store.getQueueSummary('evening');
       if (other.toReview > 0) {
-        otherButton = `<button type="button" class="btn btn-secondary btn-lg" data-session-action="start-other" data-queue="${otherQueue}">${icon(otherQueue === 'evening' ? 'moon' : 'sun', '', 19)} Start ${QUEUE_LABEL[otherQueue]} Session · ${other.toReview}</button>`;
+        otherButton = `<button type="button" class="btn btn-secondary btn-lg" data-session-action="start-other" data-queue="evening">${icon('moon', '', 19)} Start Evening Session · ${other.toReview}</button>`;
       }
     }
-    // If this session was narrowed to one folder, offer the remaining cards
-    // from the other subjects/folders of the same Morning/Evening type.
+    // Morning: if there are new cards left in subjects the user did not pick,
+    // reopen the Morning chooser instead of silently adding them.
     let moreFolders = '';
-    if ((this.kind === 'morning' || this.kind === 'evening') && this.scopeDeckId) {
+    if (this.kind === 'morning') {
+      const morningLeft = store.getQueueSummary('morning');
+      if (morningLeft.new > 0) {
+        moreFolders = `<button type="button" class="btn btn-secondary btn-lg" data-session-action="choose-morning">${icon('sun', '', 19)} More subjects · ${pluralize(morningLeft.new, 'new card')}</button>`;
+      }
+    } else if (this.kind === 'evening' && this.scopeDeckId) {
       const remaining = this._planIdsFor(null, this.includeAll);
       if (remaining.length) {
         moreFolders = `<button type="button" class="btn btn-secondary btn-lg" data-session-action="study-more">${icon('folder', '', 19)} Other folders · ${pluralize(remaining.length, 'card')}</button>`;
       }
     }
-    const exitLabel = this._returnTab === 'home' ? 'Back to home' : this._returnTab === 'decks' ? 'Back to decks' : this._returnTab === 'plan' ? 'Back to plan' : 'Done';
+    const exitLabel = this._returnTab === 'home' ? 'Back to home' : this._returnTab === 'decks' ? 'Back to decks' : this._returnTab === 'plan' ? 'Back to plan' : this._returnTab === 'calendar' ? 'Back to calendar' : 'Done';
 
     this.root.innerHTML = `
       <div class="session-inner session-inner--special">
@@ -880,9 +1032,14 @@ export class SessionController {
         this.restart({ scopeDeckId: null });
         return;
       }
+      if (action === 'choose-morning') {
+        this.app.launchMorning();
+        return;
+      }
       if (action === 'start-other') {
         const queue = actionEl.dataset.queue;
-        this.app.startSession({ kind: queue, queue });
+        if (queue === 'morning') this.app.launchMorning();
+        else this.app.startSession({ kind: 'evening', queue: 'evening' });
         return;
       }
       if (action === 'plan-queue') {

@@ -14,18 +14,23 @@ import { toast, confirmDialog } from './ui.js';
 import { dayKey } from './scheduler.js';
 import { pluralize, APP_VERSION } from './utils.js';
 import { openImportModal, importSampleDeck } from './modals.js';
+import { openExtraPlanModal } from './extraPlanModal.js';
 import { renderHome } from './views/home.js';
 import { renderDecks } from './views/decks.js';
 import { renderPlan } from './views/plan.js';
+import { renderCalendar } from './views/calendar.js';
 import { renderSettings, mountSettings, renderCloudSyncPanel } from './views/settings.js';
 import { SessionController } from './views/session.js';
 import { SyncController } from './sync.js';
 import { loadSessionPrefs, saveSessionPrefs } from './sessionPrefs.js';
+import { openMorningChooser } from './morningChooser.js';
+import { shiftMonthKey } from './calendarModel.js';
 
 const TABS = [
   { id: 'home', label: 'Home', icon: 'home' },
   { id: 'decks', label: 'Decks', icon: 'layers' },
-  { id: 'plan', label: 'Plan', icon: 'calendar' },
+  { id: 'plan', label: 'Plan', icon: 'bookOpen' },
+  { id: 'calendar', label: 'Calendar', icon: 'calendar' },
   { id: 'settings', label: 'Settings', icon: 'sliders' },
 ];
 
@@ -126,6 +131,7 @@ const App = {
     switch (tab) {
       case 'decks': html = renderDecks(this); title = 'Decks · Lumen'; break;
       case 'plan': html = renderPlan(); title = 'Plan · Lumen'; break;
+      case 'calendar': html = renderCalendar(this); title = 'Calendar · Lumen'; break;
       case 'settings': html = renderSettings(this); title = 'Settings · Lumen'; break;
       case 'home':
       default:
@@ -195,6 +201,11 @@ const App = {
   },
 
   /* -------------------------------- sessions ------------------------------- */
+
+  /** Morning always opens the explicit Red + subject chooser (or starts Red-only if no new cards). */
+  launchMorning() {
+    openMorningChooser(this);
+  },
 
   startSession(opts) {
     this.session.open(opts);
@@ -314,6 +325,17 @@ function triggerBackupDownload(payload) {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+function shiftCalendarMonth(app, delta) {
+  const today = store.getDerived().today;
+  const current = /^\d{4}-\d{2}$/.test(app.ui.calendarMonth || '') ? app.ui.calendarMonth : today.slice(0, 7);
+  const next = shiftMonthKey(current, delta);
+  app.ui.calendarMonth = next;
+  app.ui.calendarDay = next === today.slice(0, 7) ? today : `${next}-01`;
+  app.renderCurrentView({ animate: false, preserveScroll: false });
+  const panel = app.els.view.querySelector('.cal-panel');
+  if (panel && panel.scrollIntoView) panel.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+}
+
 const actions = {
   navigate(el, event, app) {
     app.navigate(el.dataset.tab);
@@ -328,8 +350,8 @@ const actions = {
   },
 
   'start-queue'(el, event, app) {
-    const queue = el.dataset.queue === 'evening' ? 'evening' : 'morning';
-    app.startSession({ kind: queue, queue });
+    if (el.dataset.queue === 'evening') app.startSession({ kind: 'evening', queue: 'evening' });
+    else app.launchMorning();
   },
 
   'toggle-theme'(el, event, app) {
@@ -449,18 +471,79 @@ const actions = {
     app.refresh({ preserveScroll: true });
   },
 
+  'calendar-prev-month'(el, event, app) {
+    shiftCalendarMonth(app, -1);
+  },
+
+  'calendar-next-month'(el, event, app) {
+    shiftCalendarMonth(app, 1);
+  },
+
+  'calendar-today'(el, event, app) {
+    const today = store.getDerived().today;
+    app.ui.calendarMonth = today.slice(0, 7);
+    app.ui.calendarDay = today;
+    app.refresh({ preserveScroll: false });
+  },
+
+  'calendar-select-day'(el, event, app) {
+    const day = el.dataset.day;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day || '')) return;
+    app.ui.calendarDay = day;
+    app.ui.calendarMonth = day.slice(0, 7);
+    app.refresh({ preserveScroll: true });
+  },
+
+  'open-extra-plan'(el, event, app) {
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(el.dataset.date || '') ? el.dataset.date : store.getDerived().today;
+    openExtraPlanModal(app, { date });
+  },
+
+  'start-extra-plan'(el, event, app) {
+    const plan = store.getExtraPlan(el.dataset.plan);
+    const today = store.getDerived().today;
+    if (!plan || plan.deletedAt || plan.doneAt || plan.date > today) return;
+    app.startSession({ kind: 'extra', planId: plan.id });
+  },
+
+  async 'delete-extra-plan'(el, event, app) {
+    const plan = store.getExtraPlan(el.dataset.plan);
+    if (!plan || plan.deletedAt) return;
+    const ok = await confirmDialog({
+      title: 'Delete this planned extra review?',
+      message: 'The algorithmic Morning and Evening sessions are not affected. Only this extra plan is removed from the calendar.',
+      confirmLabel: 'Delete plan',
+      tone: 'danger',
+      iconName: 'trash',
+    });
+    if (!ok) return;
+    if (store.deleteExtraPlan(plan.id)) {
+      if (app.session && app.session.active) return;
+      app.refresh({ preserveScroll: true });
+      toast('Extra review plan removed.', { tone: 'default' });
+    }
+  },
+
   'start-plan-queue'(el, event, app) {
     const queue = el.dataset.queue === 'evening' ? 'evening' : 'morning';
     if (!store.getQueueSummary(queue).total) return;
-    app.startSession({ kind: queue, queue });
+    if (queue === 'morning') app.launchMorning();
+    else app.startSession({ kind: 'evening', queue: 'evening' });
   },
 
   'start-scope-queue'(el, event, app) {
     const queue = el.dataset.queue === 'evening' ? 'evening' : 'morning';
     const scopeDeckId = el.dataset.scope || null;
     if (!scopeDeckId) return;
-    if (!store.getQueueSummary(queue, { scopeDeckId }).toReview) return;
-    app.startSession({ kind: queue, queue, scopeDeckId });
+    if (queue === 'morning') {
+      // Picking a subject here means: all Red retries + this subject's new cards.
+      const morning = store.getQueueSummary('morning', { scopeDeckId });
+      if (!morning.new) return;
+      app.startSession({ kind: 'morning', queue: 'morning', morningSubjects: [scopeDeckId] });
+      return;
+    }
+    if (!store.getQueueSummary('evening', { scopeDeckId }).toReview) return;
+    app.startSession({ kind: 'evening', queue: 'evening', scopeDeckId });
   },
 
   async 'delete-source'(el, event, app) {

@@ -244,9 +244,16 @@ export function extractCards(body) {
       continue;
     }
 
-    // Style 2: one inline `Front :: Back` card per line.
+    // Style 2: one inline `Front :: Back` card per line. Keep the raw lines
+    // here because SR comments may sit on the same line as the card.
     let fence = null;
-    for (const rawLine of lines) {
+    const rawLines = trimBlankLines(blockRaw.split('\n'));
+    const contentLines = rawLines.filter((line) => {
+      const t = line.trim();
+      return t && !/^(>|#{1,6}\s|\||<!--)/.test(t);
+    });
+    const singleCardBlock = contentLines.length === 1;
+    for (const rawLine of rawLines) {
       const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(rawLine);
       if (fence) {
         if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length && !rawLine.trim().slice(fenceMatch[1].length).trim()) fence = null;
@@ -254,14 +261,16 @@ export function extractCards(body) {
       }
       if (fenceMatch) { fence = fenceMatch[1]; continue; }
 
-      const trimmed = rawLine.trim();
+      const trimmedRaw = rawLine.trim();
+      if (!trimmedRaw || trimmedRaw.startsWith('<!--')) continue;
+      const lineSeed = parseSrComment(rawLine) || (singleCardBlock ? blockSeed : null);
+      const cleanLine = stripSrComments(rawLine);
+      const trimmed = cleanLine.trim();
       if (!trimmed) continue;
       // Avoid turning hub-note blockquotes, headings, tables or rules into cards.
       if (/^(>|#{1,6}\s|\||<!--)/.test(trimmed)) continue;
       if (/^([-*_])\1{2,}$/.test(trimmed.replace(/\s+/g, ''))) continue;
 
-      const lineSeed = parseSrComment(rawLine);
-      const cleanLine = stripSrComments(rawLine);
       const masked = maskProtectedInline(cleanLine);
       const idx = masked.indexOf('::');
       if (idx < 0) continue;

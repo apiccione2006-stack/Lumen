@@ -12,17 +12,22 @@
  * so installed PWAs replace the old offline shell on their next launch.
  */
 
-const CACHE_NAME = 'lumen-shell-v1.2.0';
+const CACHE_NAME = 'lumen-shell-v1.3.0';
 const PRECACHE = [
   './index.html',
   './manifest.webmanifest',
   './css/styles.css',
+  './js/calendarModel.js',
+  './js/extraPlanModal.js',
+  './js/extraPlanUi.js',
+  './js/extraPlans.js',
   './js/github.js',
   './js/icons.js',
   './js/main.js',
   './js/markdown.js',
   './js/merge.js',
   './js/modals.js',
+  './js/morningChooser.js',
   './js/parser.js',
   './js/scheduler.js',
   './js/sessionPrefs.js',
@@ -31,6 +36,7 @@ const PRECACHE = [
   './js/sync.js',
   './js/ui.js',
   './js/utils.js',
+  './js/views/calendar.js',
   './js/views/decks.js',
   './js/views/home.js',
   './js/views/plan.js',

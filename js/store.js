@@ -9,6 +9,8 @@
  *   deckSettings: { [deckId]: { easeMultiplier?: number, maxInterval?: number } }
  *   schedule:     { morning: { decks: [], cards: [] }, evening: { decks: [], cards: [] } }
  *   reviewLog:    [{ d: 'YYYY-MM-DD', t: epochMs, r: rating, c: cardId }]
+ *   extraPlans:   [{ id, date, mode, deckId, createdAt, updatedAt, doneAt, deletedAt }]
+ *                 Calendar-planned extra reviews (deleted records stay as tombstones).
  *
  * Deck IDs are slash-separated slugs: "analysis-ii/04-partial-derivatives".
  *
@@ -37,6 +39,7 @@ import {
 } from './scheduler.js';
 import { clamp, hashString } from './utils.js';
 import { loadPersistedState, queueSave, flushSave } from './storage.js';
+import { EXTRA_PLAN_MODES, EXTRA_PLAN_ID_PREFIX } from './extraPlans.js';
 
 export const STATE_VERSION = 2;
 export const QUEUES = ['morning', 'evening'];
@@ -64,6 +67,7 @@ function blankState() {
       evening: { decks: [], cards: [] },
     },
     reviewLog: [],
+    extraPlans: [],
     updatedAt: 0,
     meta: { library: 0, schedule: 0, tuning: 0, theme: 0, progressResetAt: 0, libraryResetAt: 0 },
     tombstones: { cards: {}, sources: {} },
@@ -107,6 +111,45 @@ function sanitizeSrs(raw, today) {
     lastRating: normalizeRating(raw.lastRating),
     updatedAt: Math.max(0, num(raw.updatedAt, 0)), // 0 for data created before cloud sync existed
   };
+}
+
+const MAX_EXTRA_PLANS = 500;
+const MAX_PLAN_TOMBSTONE_AGE = 365 * 24 * 60 * 60 * 1000;
+
+function sanitizeExtraPlan(raw, index = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : '';
+  if (!id || !isValidDayKey(raw.date) || !EXTRA_PLAN_MODES.includes(raw.mode)) return null;
+  const deckId = typeof raw.deckId === 'string' && raw.deckId.trim()
+    ? raw.deckId.trim().replace(/^\/+|\/+$/g, '')
+    : null;
+  const createdAt = Math.max(0, Number(raw.createdAt) || 0);
+  const updatedAt = Math.max(createdAt, Number(raw.updatedAt) || createdAt);
+  const doneAt = Number.isFinite(Number(raw.doneAt)) && Number(raw.doneAt) > 0 ? Number(raw.doneAt) : null;
+  const deletedAt = Number.isFinite(Number(raw.deletedAt)) && Number(raw.deletedAt) > 0 ? Number(raw.deletedAt) : 0;
+  return { id, date: raw.date, mode: raw.mode, deckId, createdAt, updatedAt, doneAt, deletedAt, _index: index };
+}
+
+/** Validate/merge plan records by id (newest updatedAt wins; deleted records stay as tombstones). */
+function sanitizeExtraPlans(raw, now = Date.now()) {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map();
+  raw.forEach((entry, index) => {
+    const rec = sanitizeExtraPlan(entry, index);
+    if (!rec) return;
+    if (rec.deletedAt && now - rec.deletedAt > MAX_PLAN_TOMBSTONE_AGE) return;
+    const prev = byId.get(rec.id);
+    if (!prev) { byId.set(rec.id, rec); return; }
+    if (rec.updatedAt > prev.updatedAt
+      || (rec.updatedAt === prev.updatedAt && rec.deletedAt > prev.deletedAt)
+      || (rec.updatedAt === prev.updatedAt && rec.deletedAt === prev.deletedAt && rec._index > prev._index)) {
+      byId.set(rec.id, rec);
+    }
+  });
+  return [...byId.values()]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+    .slice(-MAX_EXTRA_PLANS)
+    .map(({ _index, ...plan }) => plan);
 }
 
 function sanitizeDeckSettings(raw) {
@@ -234,6 +277,7 @@ function normalizeLoaded(raw) {
       // Legacy v1 ratings (again/hard/good/easy) are mapped to the color scale.
       .map((e) => ({ d: e.d, t: Number(e.t) || 0, r: normalizeRating(e.r) || 'yellow', c: e.c }));
   }
+  out.extraPlans = sanitizeExtraPlans(raw.extraPlans);
   return out;
 }
 
@@ -658,8 +702,13 @@ export function clearAllData() {
   const ts = Date.now();
   const prev = state;
   const keepTheme = prev.settings.theme;
+  // Keep extra-plan tombstones so "Delete all data" also clears plans on synced devices.
+  const planTombstones = (prev.extraPlans || [])
+    .filter((plan) => !plan.deletedAt)
+    .map((plan) => ({ ...plan, updatedAt: ts, deletedAt: ts }));
   state = blankState();
   state.settings.theme = keepTheme;
+  state.extraPlans = planTombstones;
   // Keep existing tombstones (e.g. deleted sources) then tombstone everything
   // currently present; libraryResetAt also covers cards this device never saw.
   for (const bucket of ['cards', 'sources']) {
@@ -819,19 +868,33 @@ function sortBuckets(dueNow, fresh, future) {
 }
 
 /**
- * Unified single-deck routing (v1.2):
- *   • Morning = new cards + cards that are not known yet (Red retries and
- *     seeded interval-0 learning cards) once due.
- *   • Evening = known cards (Orange / Yellow / Green history) once due.
+ * Unified single-deck routing (v1.2+):
+ *   • Evening = known cards (Orange / Yellow / Green history, interval > 0)
+ *     once due.
+ *   • Morning = Red retries / interval-0 learning cards once due (ALWAYS
+ *     included) + NEW cards only from the subjects the user chose.
+ *     Pass `morningSubjects` (array of top-level subject/deck ids) to choose
+ *     which subjects contribute new cards; an empty array means Red retries
+ *     only. Omit `morningSubjects` (undefined) for overview counts, where all
+ *     new cards are counted as available potential.
  * The two sessions are disjoint; no queue assignment is needed.
- * `scopeDeckId` optionally narrows to a subject or sub-folder in-session.
+ * `scopeDeckId` optionally narrows Evening/custom counts to a folder.
  */
-export function getQueueSession(queue, { includeAll = false, scopeDeckId = null } = {}) {
+export function getQueueSession(queue, { includeAll = false, scopeDeckId = null, morningSubjects } = {}) {
   const d = ensureDerived();
   if (!QUEUES.includes(queue)) return emptyPlan();
   const today = d.today;
   const morning = queue === 'morning';
-  const members = state.cards.filter((card) => inScopeDeck(card, scopeDeckId) && (morning ? !isKnownCard(card) : isKnownCard(card)));
+  const chosenMorning = morning && Array.isArray(morningSubjects) ? new Set(morningSubjects) : null;
+  const members = state.cards.filter((card) => {
+    if (!inScopeDeck(card, scopeDeckId)) return false;
+    if (morning) {
+      if (isKnownCard(card)) return false;
+      if (chosenMorning && isNew(card)) return chosenMorning.has(card.deckId.split('/')[0]);
+      return true;
+    }
+    return isKnownCard(card);
+  });
 
   const dueNow = [];
   const fresh = [];
@@ -915,6 +978,118 @@ export function getDecksSummary(deckIds, options = {}) {
   };
 }
 
+/* --------------------------- calendar extra plans ------------------------ */
+
+function extraModeMatches(card, mode) {
+  if (mode === 'known') return isKnownCard(card);
+  if (mode === 'learning') return !isKnownCard(card);
+  return true; // 'all'
+}
+
+function collectExtraCards(mode, deckId, scopeDeckId = null) {
+  const d = ensureDerived();
+  if (!EXTRA_PLAN_MODES.includes(mode)) return [];
+  if (deckId && !d.decks.has(deckId)) return [];
+  return state.cards.filter((card) => (
+    (!deckId || isInDeck(card, deckId))
+    && inScopeDeck(card, scopeDeckId)
+    && extraModeMatches(card, mode)
+  ));
+}
+
+/** Live card counts for a prospective extra review (used by the plan modal). */
+export function getExtraPoolSummary({ mode = 'all', deckId = null, scopeDeckId = null } = {}) {
+  const cards = collectExtraCards(mode, deckId || null, scopeDeckId);
+  return {
+    total: cards.length,
+    newCount: cards.filter((c) => isNew(c)).length,
+    knownCount: cards.filter((c) => isKnownCard(c)).length,
+    learningCount: cards.filter((c) => !isKnownCard(c) && !isNew(c)).length,
+  };
+}
+
+/** Active extra plans (optionally for one day key). Sorted by date/creation. */
+export function getExtraPlans({ date = null, includeDeleted = false } = {}) {
+  const list = state.extraPlans || [];
+  return list.filter((plan) => (includeDeleted || !plan.deletedAt) && (!date || plan.date === date));
+}
+
+export function getExtraPlansOn(date, { includeDeleted = false } = {}) {
+  return getExtraPlans({ date, includeDeleted });
+}
+
+export function getExtraPlan(planId) {
+  if (!planId) return null;
+  return (state.extraPlans || []).find((plan) => plan.id === planId) || null;
+}
+
+/**
+ * Plan an extra review for today or a future day.
+ * Duplicate active plans (same date + mode + folder) return the existing one.
+ */
+export function addExtraPlan({ date, mode = 'all', deckId = null } = {}) {
+  const d = ensureDerived();
+  if (!isValidDayKey(date) || date < d.today) return null;
+  if (!EXTRA_PLAN_MODES.includes(mode)) return null;
+  const cleanDeckId = typeof deckId === 'string' && deckId.trim() ? deckId.trim().replace(/^\/+|\/+$/g, '') : null;
+  if (cleanDeckId && !d.decks.has(cleanDeckId)) return null;
+  const existing = (state.extraPlans || []).find((plan) => !plan.deletedAt && plan.date === date && plan.mode === mode && (plan.deckId || null) === cleanDeckId);
+  if (existing) return existing;
+
+  const ts = Date.now();
+  let id = `${EXTRA_PLAN_ID_PREFIX}${ts.toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  while ((state.extraPlans || []).some((plan) => plan.id === id)) {
+    id = `${EXTRA_PLAN_ID_PREFIX}${ts.toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  }
+  const plan = { id, date, mode, deckId: cleanDeckId, createdAt: ts, updatedAt: ts, doneAt: null, deletedAt: 0 };
+  state.extraPlans = [...(state.extraPlans || []), plan];
+  commit();
+  return plan;
+}
+
+export function completeExtraPlan(planId) {
+  const plan = getExtraPlan(planId);
+  if (!plan || plan.deletedAt || plan.doneAt) return false;
+  const ts = Date.now();
+  plan.doneAt = ts;
+  plan.updatedAt = ts;
+  commit();
+  return true;
+}
+
+export function deleteExtraPlan(planId) {
+  const plan = getExtraPlan(planId);
+  if (!plan || plan.deletedAt) return false;
+  const ts = Date.now();
+  plan.deletedAt = ts;
+  plan.updatedAt = ts;
+  commit();
+  return true;
+}
+
+/**
+ * Cards for a planned extra session. Unlike Morning/Evening, extra plans
+ * intentionally include cards even when they are not due yet — that is what
+ * makes it an extra review added on top of the algorithm's scheduled work.
+ */
+export function getExtraSession(planId, { scopeDeckId = null } = {}) {
+  const plan = getExtraPlan(planId);
+  if (!plan || plan.deletedAt) return emptyPlan();
+  const cards = collectExtraCards(plan.mode, plan.deckId, scopeDeckId);
+  const now = ensureDerived().today;
+  const dueCount = cards.filter((c) => !isNew(c) && c.srs.due <= now).length;
+  return {
+    ids: cards.map((card) => card.id),
+    total: cards.length,
+    dueCount,
+    newCount: cards.filter((c) => isNew(c)).length,
+    futureCount: 0,
+    availableCount: cards.length,
+    nextDue: null,
+    pushedCount: 0,
+  };
+}
+
 /* -------------------------------- reviews --------------------------------- */
 
 /**
@@ -931,7 +1106,7 @@ export function recordReview(cardId, rating, context = {}) {
   if (!card || !safeRating) return null;
 
   const when = context.when instanceof Date ? context.when : new Date();
-  const sessionKind = ['morning', 'evening', 'decks'].includes(context.sessionKind) ? context.sessionKind : 'decks';
+  const sessionKind = ['morning', 'evening', 'decks', 'extra'].includes(context.sessionKind) ? context.sessionKind : 'decks';
   const today = dayKey(when);
   const tuning = getDeckTuning(card.deckId);
   card.srs = simulateReview(card.srs, safeRating, { today, now: when, sessionKind, tuning });

@@ -2,9 +2,13 @@
  * sessionPrefs.js — small per-device study preferences (localStorage only).
  *
  * shuffle: when true, cards are shuffled INSIDE each subject block of a
- * session. Subjects are never mixed: all cards of subject A stay before all
- * cards of subject B. The toggle is also available from the session's
- * Folders & shuffle sheet, which saves the choice here as the new default.
+ *   session. Subjects are never mixed: all cards of subject A stay before all
+ *   cards of subject B. The toggle is available in Plan, in the morning
+ *   chooser and in the session's folder sheet.
+ *
+ * Morning subject selection is deliberately NOT stored or pre-selected:
+ * Red retries are always included, and each morning the user explicitly
+ * picks which subjects add their new cards to the session.
  */
 
 const KEY = 'lumen-session-prefs-v1';
