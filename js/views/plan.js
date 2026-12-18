@@ -14,11 +14,12 @@
 import * as store from '../store.js';
 import { icon } from '../icons.js';
 import { loadSessionPrefs } from '../sessionPrefs.js';
+import { getMorningAllowance, morningQueryOptions } from '../studyLimits.js';
 import { renderExtraPlanRow } from '../extraPlanUi.js';
 import { escapeHtml, pluralize, hashString } from '../utils.js';
 
-function subjectRow(deck, index) {
-  const m = store.getQueueSummary('morning', { scopeDeckId: deck.id });
+function subjectRow(deck, index, morningOpts) {
+  const m = store.getQueueSummary('morning', { scopeDeckId: deck.id, ...morningOpts });
   const e = store.getQueueSummary('evening', { scopeDeckId: deck.id });
   const tone = (hashString(deck.id) + index) % 6;
   const name = escapeHtml(deck.name);
@@ -48,7 +49,10 @@ export function renderPlan() {
   const state = store.getState();
   const derived = store.getDerived();
   const totalCards = state.cards.length;
-  const morning = store.getQueueSummary('morning');
+  const allowance = getMorningAllowance(derived.today);
+  const morningOpts = morningQueryOptions(derived.today);
+  const morningPotential = store.getQueueSummary('morning');
+  const morning = store.getQueueSummary('morning', morningOpts);
   const evening = store.getQueueSummary('evening');
   const prefs = loadSessionPrefs();
   const roots = derived.rootIds.map((id) => derived.decks.get(id)).filter(Boolean);
@@ -80,15 +84,17 @@ export function renderPlan() {
 
   const newSubjectCount = roots.filter((deck) => store.getQueueSummary('morning', { scopeDeckId: deck.id }).new > 0).length;
   const morningReady = morning.due + morning.new;
+  const limitBlocked = allowance.paused || (allowance.limit > 0 && allowance.remaining === 0 && morningPotential.new > 0);
   let morningDetail;
-  if (morningReady > 0) {
+  if (morningReady > 0 || limitBlocked) {
     const parts = [];
-    parts.push(morning.due > 0
-      ? `${pluralize(morning.due, 'Red retry', 'Red retries')} always included`
-      : 'No Red retries due');
-    parts.push(morning.new > 0
-      ? `${pluralize(morning.new, 'new card')} across ${pluralize(newSubjectCount, 'subject')} to choose from`
-      : 'no new cards waiting');
+    if (allowance.paused) parts.push('New cards paused in Settings');
+    else if (allowance.limit > 0) parts.push(`New-card limit: ${allowance.used}/${allowance.limit} used · ${allowance.remaining} left today`);
+    if (morning.due > 0) parts.push(`${pluralize(morning.due, 'Red retry', 'Red retries')} always included`);
+    else parts.push('No Red retries due');
+    if (morning.new > 0) parts.push(`${pluralize(morning.new, 'new card')} across ${pluralize(newSubjectCount, 'subject')} to choose from`);
+    else if (limitBlocked) parts.push('no new cards can be added now');
+    else parts.push('no new cards waiting');
     if (morning.future > 0) parts.push(`${morning.future} later`);
     morningDetail = parts.join(' · ');
   } else if (morning.future > 0) {
@@ -170,7 +176,7 @@ export function renderPlan() {
           </div>
         </div>
         <div class="plan-subject-list">
-          ${roots.map(subjectRow).join('')}
+          ${roots.map((deck, index) => subjectRow(deck, index, morningOpts)).join('')}
         </div>
       </section>
 

@@ -15,22 +15,31 @@ import { dayKey } from './scheduler.js';
 import { pluralize, APP_VERSION } from './utils.js';
 import { openImportModal, importSampleDeck } from './modals.js';
 import { openExtraPlanModal } from './extraPlanModal.js';
+import { openExamPlanModal } from './examPlanModal.js';
+import { openSubjectBackupModal } from './backupUi.js';
 import { renderHome } from './views/home.js';
 import { renderDecks } from './views/decks.js';
 import { renderPlan } from './views/plan.js';
 import { renderCalendar } from './views/calendar.js';
+import { renderStats } from './views/stats.js';
+import { renderCards, mountCards } from './views/cards.js';
 import { renderSettings, mountSettings, renderCloudSyncPanel } from './views/settings.js';
 import { SessionController } from './views/session.js';
 import { SyncController } from './sync.js';
 import { loadSessionPrefs, saveSessionPrefs } from './sessionPrefs.js';
 import { openMorningChooser } from './morningChooser.js';
 import { shiftMonthKey } from './calendarModel.js';
+import { initAssets, clearAssets } from './assets.js';
+import { ReminderManager } from './reminders.js';
+import { loadResumeSnapshot, clearResumeSnapshot } from './sessionResume.js';
+import { buildExtrasIcs } from './calendarExport.js';
 
 const TABS = [
   { id: 'home', label: 'Home', icon: 'home' },
   { id: 'decks', label: 'Decks', icon: 'layers' },
   { id: 'plan', label: 'Plan', icon: 'bookOpen' },
   { id: 'calendar', label: 'Calendar', icon: 'calendar' },
+  { id: 'stats', label: 'Stats', icon: 'barChart' },
   { id: 'settings', label: 'Settings', icon: 'sliders' },
 ];
 
@@ -45,6 +54,7 @@ const App = {
   els: {},
   session: null,
   sync: null,
+  reminders: null,
   themeMedia: null,
   _lastSaveErrorAt: 0,
 
@@ -58,9 +68,12 @@ const App = {
     this.els.metaTheme = document.querySelector('meta[name="theme-color"]');
 
     this.themeMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : { matches: false };
+    await initAssets();
     await store.initStore();
+    store.refreshExamSchedule();
     this.session = new SessionController(this);
     this.sync = new SyncController(this);
+    this.reminders = new ReminderManager(this);
     store.setChangeListener(() => { if (this.sync) this.sync.onLocalChange(); });
 
     this.applyTheme();
@@ -72,6 +85,7 @@ const App = {
     this.renderCurrentView({ animate: false, preserveScroll: false });
     this.handleLaunchShortcut();
     this.sync.start();
+    this.reminders.start();
   },
 
   /* -------------------------------- theme --------------------------------- */
@@ -115,7 +129,8 @@ const App = {
   },
 
   updateTabbar() {
-    const active = this.session && this.session.active ? null : this.ui.tab;
+    let active = this.session && this.session.active ? null : this.ui.tab;
+    if (active === 'cards') active = 'decks';
     this.els.tabbar.querySelectorAll('.tab').forEach((btn) => {
       const on = btn.dataset.tab === active;
       btn.classList.toggle('is-active', on);
@@ -130,8 +145,10 @@ const App = {
     let title = 'Lumen';
     switch (tab) {
       case 'decks': html = renderDecks(this); title = 'Decks · Lumen'; break;
+      case 'cards': html = renderCards(this); title = 'Cards · Lumen'; break;
       case 'plan': html = renderPlan(); title = 'Plan · Lumen'; break;
       case 'calendar': html = renderCalendar(this); title = 'Calendar · Lumen'; break;
+      case 'stats': html = renderStats(this); title = 'Stats · Lumen'; break;
       case 'settings': html = renderSettings(this); title = 'Settings · Lumen'; break;
       case 'home':
       default:
@@ -149,6 +166,7 @@ const App = {
 
     // View-specific live bindings.
     if (tab === 'settings') mountSettings(this.els.view, this);
+    if (tab === 'cards') mountCards(this.els.view, this);
   },
 
   /** Re-render the current tab in place (keeps scroll by default). */
@@ -158,7 +176,7 @@ const App = {
   },
 
   navigate(tab) {
-    if (!TABS.some((t) => t.id === tab)) return;
+    if (tab !== 'cards' && !TABS.some((t) => t.id === tab)) return;
     if (this.ui.tab === 'decks' && tab !== 'decks') {
       this.ui.deckSelectMode = false;
       this.ui.deckSelection.clear();
@@ -173,6 +191,10 @@ const App = {
     this.ui.deckSelection = new Set();
     this.ui.deckSelectMode = false;
     this.ui.tuneExpanded = new Set();
+    this.ui.cardSearch = '';
+    this.ui.cardStatus = 'all';
+    this.ui.cardScope = '';
+    this.ui.cardLimit = 80;
   },
 
   /* ------------------------------- cloud sync ------------------------------ */
@@ -269,9 +291,12 @@ const App = {
       if (document.visibilityState === 'hidden') {
         store.flushPersist();
       } else if (!this.session || !this.session.active) {
-        // Coming back the next day: due counts and "today" may have changed.
+        // Coming back the next day: due counts, exam plans and "today" may have changed.
         const dayChanged = store.getDerived().today !== dayKey();
-        if (dayChanged) this.refresh({ preserveScroll: true });
+        if (dayChanged) {
+          store.refreshExamSchedule();
+          this.refresh({ preserveScroll: true });
+        }
       }
     });
   },
@@ -471,6 +496,145 @@ const actions = {
     app.refresh({ preserveScroll: true });
   },
 
+  'resume-session'(el, event, app) {
+    const snap = loadResumeSnapshot();
+    if (!snap || !app.session.resume(snap)) {
+      clearResumeSnapshot();
+      toast('That session can no longer be resumed.', { tone: 'default' });
+      app.refresh({ preserveScroll: true });
+    }
+  },
+
+  'discard-resume'(el, event, app) {
+    clearResumeSnapshot();
+    app.refresh({ preserveScroll: true });
+    toast('Saved session discarded.', { tone: 'default', duration: 1800 });
+  },
+
+  'toggle-card-suspend'(el, event, app) {
+    const card = store.getCard(el.dataset.card);
+    if (!card) return;
+    const next = !store.isCardSuspended(card);
+    if (store.setCardSuspended(card.id, next)) {
+      app.refresh({ preserveScroll: true });
+      toast(next ? 'Card suspended — excluded from sessions until resumed.' : 'Card resumed.', { tone: 'default', duration: 2000 });
+    }
+  },
+
+  async 'reset-card-progress'(el, event, app) {
+    const card = store.getCard(el.dataset.card);
+    if (!card) return;
+    const ok = await confirmDialog({
+      title: 'Reset this card?',
+      message: 'This card returns to New with no review history schedule for this card only. Its deck, text and other cards are not affected.',
+      confirmLabel: 'Reset card',
+      tone: 'danger',
+      iconName: 'rotateCcw',
+    });
+    if (!ok) return;
+    if (store.resetCardProgress(card.id)) {
+      app.refresh({ preserveScroll: true });
+      toast('Card reset to New.', { tone: 'success', duration: 2000 });
+    }
+  },
+
+  'toggle-deck-paused'(el, event, app) {
+    const deckId = el.dataset.deck;
+    const deck = store.getDeck(deckId);
+    if (!deck) return;
+    const next = !store.isDeckPaused(deckId);
+    if (store.setDeckPaused(deckId, next)) {
+      app.refresh({ preserveScroll: true });
+      toast(next ? `${deck.name} paused — its cards are excluded from sessions and counts.` : `${deck.name} resumed.`, { tone: 'default', duration: 2400 });
+    }
+  },
+
+  'cards-filter-difficult'(el, event, app) {
+    app.ui.cardStatus = app.ui.cardStatus === 'difficult' ? 'all' : 'difficult';
+    app.ui.cardLimit = 80;
+    app.refresh({ preserveScroll: true });
+  },
+
+  'cards-show-more'(el, event, app) {
+    app.ui.cardLimit = (Number(app.ui.cardLimit) || 80) + 80;
+    app.refresh({ preserveScroll: true });
+  },
+
+  'cards-clear-filters'(el, event, app) {
+    app.ui.cardSearch = '';
+    app.ui.cardStatus = 'all';
+    app.ui.cardScope = '';
+    app.ui.cardLimit = 80;
+    app.refresh({ preserveScroll: true });
+  },
+
+  'open-exam-plan'(el, event, app) {
+    openExamPlanModal(app, { examId: el.dataset.exam || null });
+  },
+
+  async 'delete-exam-plan'(el, event, app) {
+    const exam = store.getExamPlan(el.dataset.exam);
+    if (!exam || exam.deletedAt) return;
+    const ok = await confirmDialog({
+      title: 'Delete this exam plan?',
+      message: `Delete “${exam.title}” and its unfinished generated extra reviews? Completed sessions stay as Done records.`,
+      confirmLabel: 'Delete exam plan',
+      tone: 'danger',
+      iconName: 'trash',
+    });
+    if (!ok) return;
+    if (store.deleteExamPlan(exam.id)) {
+      app.refresh({ preserveScroll: true });
+      toast('Exam plan deleted.', { tone: 'default' });
+    }
+  },
+
+  'export-extras-ics'(el, event, app) {
+    const today = store.getDerived().today;
+    const plans = store.getExtraPlans().filter((plan) => !plan.doneAt && plan.date >= today);
+    if (!plans.length) {
+      toast('No future extra reviews to export yet.', { tone: 'default' });
+      return;
+    }
+    const ics = buildExtrasIcs(plans, {
+      today,
+      scopeLabel: (plan) => (plan.deckId ? (store.getDeckPath(plan.deckId) || plan.deckId) : 'All subjects'),
+    });
+    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `lumen-extra-reviews-${today}.ics`;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast(`${pluralize(plans.length, 'planned extra review')} exported as .ics.`, { tone: 'success' });
+  },
+
+  'export-subject-backup'(el, event, app) {
+    openSubjectBackupModal(app);
+  },
+
+  async 'clear-attachments'(el, event, app) {
+    const ok = await confirmDialog({
+      title: 'Remove all attachments?',
+      message: 'This deletes every stored image/audio file from this device. Cards stay, but their embedded images/audio will no longer display until you add the files again.',
+      confirmLabel: 'Remove attachments',
+      tone: 'danger',
+      iconName: 'trash',
+    });
+    if (!ok) return;
+    if (await clearAssets()) {
+      app.refresh({ preserveScroll: true });
+      toast('All stored attachments removed from this device.', { tone: 'default' });
+    } else {
+      toast('Could not clear attachments.', { tone: 'error' });
+    }
+  },
+
   'calendar-prev-month'(el, event, app) {
     shiftCalendarMonth(app, -1);
   },
@@ -603,7 +767,7 @@ const actions = {
     if (!store.getState().cards.length) return;
     const ok = await confirmDialog({
       title: 'Reset all progress?',
-      message: 'Every card becomes new again, and your review history and streak are cleared. Your notes and Morning/Evening assignments stay. This cannot be undone.',
+      message: 'Every card becomes new again, and your review history and streak are cleared. Cards, deck tuning, extra plans and exam plans stay. This cannot be undone.',
       confirmLabel: 'Reset progress',
       tone: 'danger',
       iconName: 'rotateCcw',
@@ -619,13 +783,15 @@ const actions = {
     if (!state.cards.length && !state.sources.length) return;
     const ok = await confirmDialog({
       title: 'Delete all data?',
-      message: 'This permanently removes all imported cards, sources, queue assignments, and progress from this device. Export a backup first if you might want them later.',
+      message: 'This permanently removes all imported cards, sources, review history, extra/exam plans, saved sessions and attachments from this device. Export a backup first if you might want them later.',
       confirmLabel: 'Delete everything',
       tone: 'danger',
       iconName: 'trash',
     });
     if (!ok) return;
     store.clearAllData();
+    clearResumeSnapshot();
+    await clearAssets();
     app.resetUiAfterDataChange();
     app.applyTheme();
     app.navigate('home');

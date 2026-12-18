@@ -23,7 +23,8 @@ To try it immediately, tap **Try a sample deck** on the Home screen, or choose *
 ## What is in this MVP
 
 ### Import and parsing
-- **Files:** tap to pick one or many `.md` / `.markdown` / `.txt` files; drag and drop on desktop; a separate **Choose a folder** picker for folder-based imports.
+- **Files:** tap to pick one or many `.md` / `.markdown` / `.txt` notes, `.csv` / `.tsv` / Anki text exports, and image/audio attachments; drag and drop on desktop; a separate **Choose a folder** picker imports notes plus nearby attachments in one go.
+- **CSV / TSV / Anki text:** first column = Front, second = Back, optional third = Folder when it looks like a path (`Geography::Europe`, `Analysis / Limits`, `#flashcards/...`); other third columns (Anki tags) are ignored. Anki `#separator` headers, HTML tags, `<br>` and entities are cleaned before Markdown rendering.
 - **Paste text:** paste Markdown from Obsidian and optionally provide a deck name (use `/` to create sub-decks).
 - **Deck hierarchy:**
   1. a `flashcards/...` tag in frontmatter (`tags: [flashcards/Course/Topic]`) or on its own line (`#flashcards/Course/Topic`),
@@ -32,9 +33,10 @@ To try it immediately, tap **Try a sample deck** on the Home screen, or choose *
 - **Card syntax:**
   - Q/A style — question line(s), a line containing only `?`, then answer line(s); cards are separated by blank lines.
   - Inline style — `Front :: Back`, one card per line. SR comments can sit on the card line (`Front :: Back <!--SR:!2026-12-19,3,250-->`) or after a single card block; comments are stripped.
+  - Cloze style — any card block with `==answer==` highlights becomes cloze cards, one card per cloze: the front shows `[…]` in place of that answer (other highlights stay visible), the back shows the full text with the answers highlighted. Code spans/fences are ignored.
   - `<!--SR:!2026-12-19,3,250-->` comments are stripped. If **Use existing SR schedule comments** is on, *new* cards inherit that due date, interval and ease from Obsidian. Cards already in Lumen always keep their in-app progress.
 - **Re-importing is safe:** card IDs are stable hashes of source + content, so unchanged cards keep their scheduling; edited/new cards are added and removed cards disappear from sessions and sync propagate the deletion.
-- **Rendering:** Markdown formatting, lists (nested too), tables, blockquotes, fenced code, `[[wikilinks]]` (non-clickable), `![[attachments]]` (shown as chips — attachments are not imported), `$…$`, `$$…$$`, `\(...\)`, `\[...\]` via a **local KaTeX bundle**, and sanitized inline `<svg>` diagrams. Raw HTML is escaped and KaTeX runs with `trust:false`.
+- **Rendering:** Markdown formatting (including `==highlights==`), lists (nested too), tables, blockquotes, fenced code, `[[wikilinks]]` (non-clickable), local images/audio (`![[diagram.png]]`, `![[clip.mp3]]`, `![alt](local.png)` resolved from device attachments), `$…$`, `$$…$$`, `\(...\)`, `\[...\]` via a **local KaTeX bundle**, and sanitized inline `<svg>` diagrams. Missing attachments stay as chips. Raw HTML is escaped and KaTeX runs with `trust:false`.
 - **Bundle size:** KaTeX is vendored under `vendor/katex/` (MIT licence included) with WOFF2 fonts only, so formulas render offline with zero third-party requests.
 
 ### Smart single-deck sessions (v1.2+)
@@ -65,7 +67,7 @@ To try it immediately, tap **Try a sample deck** on the Home screen, or choose *
   - In Evening, if you finish a scoped session, **Other folders · N cards** continues with the remaining subjects of the same Evening session. In Morning, **More subjects · N new cards** reopens the chooser for the subjects you have not added yet.
 - The header subtitle always shows the current subject · sub-folder while reviewing, and each card keeps its folder pill.
 
-### Calendar — history & planned extra reviews (v1.3)
+### Calendar — history & planned extra reviews (v1.3+)
 The **Calendar** tab has two jobs: it is the daily history of what you actually reviewed, and a planner for extra reviews you decide in advance.
 
 - **Month calendar:** Monday-first grid with previous/next month arrows and **Today**. Each day shows the number of reviews done that day (e.g. `12`) and an amber `+N` when extra reviews are planned. Today has its own ring; the selected day is highlighted. A monthly summary shows total reviews, active days and planned extras.
@@ -82,7 +84,28 @@ The **Calendar** tab has two jobs: it is the daily history of what you actually 
   - A live preview shows how many cards match before you save. Multiple different extra reviews can be planned on the same day; identical duplicates are ignored. Future plans can be deleted before the day.
 - **On the planned day:** unfinished plans appear in **Home**, **Plan** and the Calendar day panel as a separate **Extra review** task with a **Start** button. Once completed, the plan is marked **Done** and stays visible as a record; missed plans can still be started from their past day in Calendar.
 - **Added on top of the algorithm:** an extra review never replaces or changes Morning/Evening. Algorithmic due counts stay exactly as computed; the extra session runs the chosen folder/type in the normal study screen (subject blocks, folder button, shuffle, swipes, previews). Card schedules change only when you actually rate cards in that extra session, using the same four-color rules (Red → tomorrow morning; Orange/Yellow/Green → known for future Evening).
-- **Synced and backed up:** `state.extraPlans` stores plans as individual records. Cloud sync merges them by id (newest edit wins, completion is kept, deletions stay as tombstones), and backups include them. History from `reviewLog` merges as before.
+- **Synced and backed up:** `state.extraPlans` stores plans as individual records (with `examId` when generated by an exam plan). Cloud sync merges them by id (newest edit wins, completion is kept, deletions stay as tombstones), and backups include them. History from `reviewLog` merges as before. **Export .ics** downloads all unfinished plans from today onward as all-day calendar events; **Exam plan** creates a template in `state.examPlans` that automatically generates/rebalances full-folder extra reviews before an exam (Light every 3 days, Medium every 2, Intense daily, always including the day before) with a live workload assessment. Missed days are rebased when Lumen refreshes on a new day; completed sessions stay Done.
+
+### Study tools & card management (v1.4)
+- **Resume session:** after at least one rating, the unfinished queue and session stats are saved on the device (`lumen-active-session-v1`). Closing the tab/app leaves a **Resume** card on Home; choosing another session or pressing **Discard** clears it. Resume restores the same queue, progress count, title and stats (including unfinished extra reviews; extra plans complete only at the end).
+- **Undo last rating:** after rating a card in a session, the header shows an Undo button (also `Ctrl/⌘+Z`). It removes the rating from the log, restores the card's previous SRS state and brings back that card with the answer shown so you can pick another color. Works within the active session.
+- **Session time limit:** optional minutes in Settings; when reached (and no sheet is open) the session pauses, saves itself for Resume, and does not mark an extra plan done.
+- **Daily new-card limit & Pause new cards:** device-local Morning controls. `Daily new-card limit` caps how many brand-new cards are introduced per day (Red retries/learning cards are never limited); Morning chooser, Home and Plan show how many remain. `Pause new cards` excludes all new cards until turned off; Red retries still run. Both are saved in `lumen-session-prefs-v1` next to shuffle.
+- **Study reminders:** optional local notifications at your Morning, Evening and Extra-plan times via the Web Notifications API, scheduled only while something is actually ready/planned; test button included. No push server: they fire while Lumen is open or an installed PWA is alive in the background, not if the OS fully closed it. Saved device-locally in `lumen-reminder-prefs-v1`.
+- **Cards browser:** open from **Stats**, **Settings → Library** or the **Cards** page (Decks tab stays highlighted). Search front/back/folder and filter by status (New, Learning/Red, Known, Due now, Difficult ≥4 Red, Suspended, In paused folders) and folder/sub-folder. Per card:
+  - **Suspend/Resume** (`srs.suspended`, synced with the card's `updatedAt`): excluded from all sessions and due/new counts.
+  - **Reset this card**: returns only that card to New (its suspended flag stays); confirms first.
+  - **Open in Obsidian**: deep link `obsidian://open?file=…&vault=…` for imported file cards; set the optional vault name in Settings.
+  - **Pause folder**: pauses all cards in a selected subject/sub-folder (`deckSettings[deckId].paused`, tuning domain, synced) without deleting anything; again excluded from sessions and counts.
+  - Leech banner (≥4 Red lapses) suggests simplifying/suspending difficult cards.
+- **Stats tab:** 30-day recall, streak, scheduled reviews in 30 days, known/new/learning counts; 7-day workload forecast bars (today includes overdue cards, new cards excluded) plus 30-day peak/average; mastery bar (new/learning/known/suspended/paused); rating distribution and recall rate; retention by subject. All derived locally from state and `reviewLog`.
+- **Selective backup & ICS:** Settings → **Export subject…** downloads a normal Lumen backup JSON restricted to one subject/sub-folder (cards, sources, labels, relevant tuning, review log, related extra/exam plans and tombstones); **Export .ics** in Calendar exports unfinished plans from today on. Attachments (below) are device-local blobs and are not inside JSON backups.
+
+### Images, audio & offline attachments
+- **Import:** the Import modal accepts images/audio together with notes and CSV/TSV; folder import registers image/audio files alongside notes; Settings → **Attachments & Obsidian links** has **Add images / audio**, size/count summary, list and **Remove all attachments**.
+- **Storage:** blobs live in a separate IndexedDB database (`lumen-assets`, store `assets`) on this device, never in the synced text state JSON. On boot, blob URLs are prepared so cards render offline. Add attachments on each device if you sync cards.
+- **Rendering:** `![[image.png]]`, `![alt](image.png)`, `![[clip.mp3]]` resolve by relative path then filename (case-insensitive) to `<img>` / `<audio controls>`; unsupported/missing files remain attachment chips.
+- **Cloze:** imported `==answer==` blocks become cloze cards as described under Import; cards render answer blanks on the front and `<mark>` highlights on the back.
 
 ### Custom four-color scheduler (v2)
 | Button | Meaning | Seed interval on a new/reset card | Preview examples |
@@ -132,12 +155,12 @@ Example sequences for repeated Green ratings:
 #### How merging works (`js/merge.js`)
 Sync is not “newest file overwrites everything”. Every pass fetches GitHub, normalizes and merges both sides, pushes only if the merged result differs from remote, then applies the result locally:
 
-- **Per-card progress:** each rating stamps `card.srs.updatedAt`; when both devices changed the same card offline, the newer rating wins. Legacy cards without a stamp fall back to the one with more reviews.
+- **Per-card progress:** each rating, suspension toggle, undo or single-card reset stamps `card.srs.updatedAt`; when both devices changed the same card offline, the newer state wins (including `srs.suspended`). Legacy cards without a stamp fall back to the one with more reviews.
 - **New/deleted cards:** cards are unioned by stable id. Re-importing a changed note records **tombstones** for removed cards/sources, so deletions propagate instead of being resurrected by the other device. Importing a card again after a delete gets a newer `createdAt` and survives old tombstones.
 - **Global reset:** **Delete all data** records `meta.libraryResetAt` and tombstones, so older remote cards are dropped while cards imported afterwards survive; **Reset progress** stamps every card's SRS and `meta.progressResetAt`, so old remote progress/log entries do not undo the reset.
 - **Deck tuning, theme, library (and legacy schedule data):** each domain has its own timestamp (`meta.tuning`, `meta.theme`, `meta.library`, `meta.schedule`). A burst of phone ratings does **not** overwrite a PC tuning/library change, and vice versa. Schedule/deck ids from the merged result are normalized by the store. The session shuffle preference is per-device (`localStorage`) and is not synced.
-- **Review log:** union of entries newer than the latest reset, sorted by time and capped at 5,000. This drives the Calendar history.
-- **Extra plans:** `extraPlans` are unioned by id; each plan carries `updatedAt` so the newest completion/edit wins, and deleted plans stay as `deletedAt` tombstones so deletions propagate. Calendar plans therefore sync between phone and PC; the calendar selection and month view are local UI state only.
+- **Review log:** union of entries newer than the latest reset, sorted by time and capped at 5,000. Each entry also carries `n: 1` for the first-ever review of a card (used by the daily new-card limit); merging keeps the flag. This drives Calendar history and Stats.
+- **Extra & exam plans:** `extraPlans` are unioned by id (preserving `examId`); each plan carries `updatedAt` so the newest completion/edit wins, and deleted plans stay as `deletedAt` tombstones. `examPlans` are merged the same way by id. Calendar plans, exam templates and generated sessions therefore sync between phone and PC; the calendar selection, study limits, reminders, vault name, saved session and attachment blobs are device-local.
 - **Conflict handling:** uploads send the known file `sha`; if another device saved first GitHub returns `409`, and Lumen refetches, re-merges and retries (up to 3 attempts).
 - **Local safety:** if the user rates/edits while a network request is in flight, the merged state is not applied over the newer local state; a follow-up pass is queued instead.
 - **Failures:** 401/403/404/422 errors show what to fix in Settings; offline, rate-limit and GitHub 5xx errors retry automatically (15–65 s) and on the `online` event.
@@ -154,7 +177,7 @@ Sync is not “newest file overwrites everything”. Every pass fetches GitHub, 
 The scheduler lives in **`js/scheduler.js`** and is pure and easy to test (`simulateReview(srs, rating, context)`).
 
 ### State on each card
-`card.srs` stores: `due` (local `YYYY-MM-DD`), `interval` (days, `0` = new/not known/reset), `ease` (stability/growth multiplier, starts at `2.5`), `reps` (consecutive non-Red reviews), `reviews` (lifetime ratings; `0` = new), `lapses` (Red count), `greenStreak` (consecutive Greens), `pendingQueue` (`'morning'` while a Red waits for its next-morning retry, else `null`), `lastReview`, `lastRating`, `updatedAt` (sync stamp).
+`card.srs` stores: `due` (local `YYYY-MM-DD`), `interval` (days, `0` = new/not known/reset), `ease` (stability/growth multiplier, starts at `2.5`), `reps` (consecutive non-Red reviews), `reviews` (lifetime ratings; `0` = new), `lapses` (Red count), `greenStreak` (consecutive Greens), `pendingQueue` (`'morning'` while a Red waits for its next-morning retry, else `null`), `lastReview`, `lastRating`, `suspended` (excluded from sessions/counts), `updatedAt` (sync stamp).
 
 **Known vs not known** (`store.isKnownCard`): known = `reviews > 0`, `interval > 0`, `lastRating !== 'red'`, `pendingQueue !== 'morning'`. Everything else is Morning-stage.
 
@@ -216,48 +239,64 @@ flashcards-pwa/
 ├── css/
 │   └── styles.css              Design system, light/dark, Morning/Evening session themes
 ├── js/
-│   ├── main.js                 Boot, 5 tabs, global actions, calendar planning, theme & chrome, backups
-│   ├── store.js                State, derived decks, known/unknown routing, extra plans, tuning, backup validation
+│   ├── main.js                 Boot, tabs (Home/Decks/Plan/Calendar/Stats/Settings + Cards), global actions, assets/sync/reminders startup
+│   ├── store.js                State, derived decks, known/unknown routing, suspension/pause, extra/exam plans, tuning, backups
 │   ├── scheduler.js            Pure four-color scheduler, dates, previews
-│   ├── parser.js               Obsidian Markdown parser (inline SR seeds), sample deck, legacy schedule helper
+│   ├── parser.js               Obsidian Markdown parser (inline SR seeds, ==cloze==), sample deck, legacy schedule helper
+│   ├── importers.js            CSV / TSV / Anki text parser + HTML cleanup, grouped into deck sources
+│   ├── assets.js               Device-local IndexedDB image/audio blobs + resolver for Markdown
+│   ├── obsidian.js             Optional vault name + obsidian:// open links for imported file cards
 │   ├── calendarModel.js        Pure month grid and daily history aggregation helpers
+│   ├── calendarExport.js       Pure .ics export of planned extra reviews
+│   ├── examModel.js            Pure exam date schedule + workload assessment
+│   ├── examPlanModal.js        Create/edit exam plan modal with live schedule preview
 │   ├── extraPlans.js           Extra-review mode metadata (full / known / learning)
 │   ├── extraPlanUi.js          Shared extra-plan row renderer for Home, Plan and Calendar
 │   ├── extraPlanModal.js       "Plan an extra review" modal (mode, folder, live count)
-│   ├── sessionPrefs.js         Per-device shuffle preference + Fisher–Yates helper
-│   ├── markdown.js             Safe Markdown + KaTeX + SVG renderer
+│   ├── sessionPrefs.js         Device-local shuffle, daily new limit, pause-new, time limit + Fisher–Yates helper
+│   ├── studyLimits.js          Daily new-card allowance helpers
+│   ├── sessionResume.js        localStorage snapshot of an unfinished session
+│   ├── statsModel.js           Pure forecast, mastery, retention and new-introduction helpers
+│   ├── reminders.js            Local Web Notifications reminder prefs + scheduler/manager
+│   ├── backupUi.js             Selective subject backup modal/export
+│   ├── markdown.js             Safe Markdown + KaTeX + SVG + local image/audio resolver
 │   ├── storage.js              IndexedDB + localStorage fallback with timestamped envelopes
 │   ├── sync.js                 SyncController: GitHub config, debounce, retries, conflict loop
 │   ├── github.js               Contents API client, UTF-8 base64, error mapping, payload envelope
-│   ├── merge.js                Pure per-card/domain/tombstone/extra-plan merge for two devices
+│   ├── merge.js                Pure per-card/domain/tombstone/extra-plan/exam-plan merge for two devices
 │   ├── ui.js                   Toasts, accessible modal, confirm/alert dialogs
-│   ├── modals.js               Import flashcards controller (+ legacy schedule modal code)
+│   ├── modals.js               Import controller (Markdown, CSV/TSV/Anki, images/audio) + legacy schedule modal code
 │   ├── icons.js                Inline SVG icon set and brand mark
 │   ├── utils.js                Formatting, hashing, slug helpers
 │   └── views/
-│       ├── home.js             Dashboard and Morning/Evening quick launch
+│       ├── home.js             Dashboard, resume banner, Morning/Evening quick launch, extra plans today
 │       ├── decks.js            Expandable deck tree and multi-select review
-│       ├── plan.js             Smart session overview (Morning Red/subjects vs Evening known) + extras today + shuffle
-│       ├── calendar.js         Month history grid, selected-day card history, extra plans
-│       ├── settings.js         Appearance, cloud sync, deck tuning, library, backup, reset
-│       └── session.js          Study overlay: Morning chooser, extra reviews, subject blocks, folder/shuffle sheet, flip, previews, swipe/tap/keyboard, summary
+│       ├── plan.js             Smart session overview + limits + extras today + shuffle
+│       ├── calendar.js         Month history grid, selected-day history, exam plans, extra plans
+│       ├── stats.js            KPI cards, 7/30-day workload forecast, mastery, retention by subject
+│       ├── cards.js            Searchable card browser: suspend, reset card, pause folder, difficult, Obsidian link
+│       ├── settings.js         Appearance, limits/reminders, cloud sync, tuning, attachments/vault, backup, reset
+│       └── session.js          Study overlay: undo, resume, time limit, Morning chooser, extra reviews, subject blocks, folder/shuffle sheet, flip, previews, swipes, summary
 ├── vendor/katex/               Local KaTeX 0.16.22 (JS, CSS, WOFF2 fonts, MIT licence)
 ├── icons/                      App icons, maskable icon, Apple touch icon, shortcut icons, SVG
 └── tests/
     ├── test.html               Open over HTTP to run the browser test runner
-    └── tests.js                59 pure-module tests (incl. inline seeds, calendar model, extra-plan merge, cloud helpers; optional live fixtures skipped if absent)
+    └── tests.js                74 pure-module tests (incl. cloze/importers, calendar, stats, exam model, media resolver, extra/exam sync merge; optional live fixtures skipped if absent)
 ```
 
 ### Where state lives
-- **IndexedDB** (`lumen-flashcards` → `kv` → `state`) is primary; **localStorage** (`lumen-state-v1`) is a fallback. Both store `{ savedAt, data }` and the newest copy wins on load.
+- **IndexedDB** (`lumen-flashcards` → `kv` → `state`) is primary for app state; **localStorage** (`lumen-state-v1`) is a fallback. Both store `{ savedAt, data }` and the newest copy wins on load.
+- **IndexedDB** (`lumen-assets` → `assets`) stores device-local image/audio blobs with relative path, filename, type, size and blob URL cache (not in state/backups/sync).
 - `lumen-theme` in localStorage mirrors the theme for a flash-free first paint.
-- `lumen-session-prefs-v1` in localStorage stores only the per-device default `shuffle` preference (inside-session setting; not part of cloud sync). Morning subject choices are session-only and are never stored or pre-selected.
+- `lumen-session-prefs-v1` in localStorage stores device-local study preferences: `shuffle`, `dailyNewLimit`, `pauseNew`, `sessionTimeLimit`. Morning subject choices are session-only and are never stored or pre-selected.
+- `lumen-reminder-prefs-v1` stores enabled flag + morning/evening/extras times; `lumen-obsidian-vault` stores the optional vault name; both are local-only.
+- `lumen-active-session-v1` stores the unfinished session snapshot (queue, stats, opts, title) used by Home Resume; cleared on completion/discard.
 - `state.schedule` is retained only for reading old backups/remote states and merge domains; v1.2 sessions ignore it.
 - State version is **2**; older v1 data and backups are migrated (`again/hard/good/easy` → `red/orange/yellow/green`) on load.
 - Card timestamps/sync metadata: each `srs.updatedAt` (last rating), `state.updatedAt` (last local mutation), `state.meta` (`library`, `schedule`, `tuning`, `theme`, `progressResetAt`, `libraryResetAt`) and `state.tombstones` (`cards`, `sources`) are used only by cloud merging; old data defaults them to zero/empty.
-- `reviewLog` stores 5,000 recent reviews for the “Reviewed today” count, streak and Calendar history.
-- `extraPlans` stores Calendar-planned extra reviews plus their deletion tombstones; it is included in state, cloud sync and backups.
-- **Settings → Backup → Export backup** saves the entire state (cards, progress, tuning, review history and extra plans) as JSON; Restore asks for confirmation before replacing everything. On phones it uses the native share sheet when available. **The sync token is never included.**
+- `reviewLog` stores 5,000 recent reviews for the “Reviewed today” count, streak, Calendar history and Stats; entries marked `n:1` count first-time new-card introductions for the daily limit.
+- `extraPlans` stores Calendar-planned and exam-generated extra reviews plus deletion tombstones (`examId` links generated ones); `examPlans` stores exam templates. Both are included in state, cloud sync and backups.
+- **Settings → Backup → Export backup** saves the entire state (cards, progress, tuning, review history, extra plans, exam plans, suspended/paused flags) as JSON; **Export subject…** saves the same format restricted to one subject/sub-folder. Restore asks for confirmation before replacing everything; the JSON backup has the same format. On phones it uses the native share sheet when available. **The sync token is never included; attachment blobs are device-local and not in JSON backups.**
 - **Cloud sync config** (token + repository/branch + last sync info) lives separately in `localStorage` under `lumen-sync-config-v1`; it is per device and not exported. The remote file is `lumen-sync.json` in your private repository with envelope `{app:"lumen-sync", schema:1, updatedAt, deviceId, savedAt, state}`.
 - Data is per origin/device. Clearing Safari website data or deleting the home-screen app's data removes local data and the token unless you exported a backup/reconnected. A sync-enabled device re-downloads cards/progress from the private repository on the next connection.
 
@@ -287,7 +326,7 @@ Everything is static. Deploy **only the contents of this `flashcards-pwa` folder
    (or `https://<your-username>.github.io/` if you used the `<username>.github.io` repo).
 6. Open that HTTPS URL on your iPhone/iPad and install it (below). All paths and the manifest use relative URLs, so sub-path hosting works, and `.nojekyll` keeps vendor files untouched.
 
-To update later, push the changed files. The service worker is **network-first**, so online launches get fresh files automatically; if you added or removed files in `sw.js`'s precache list, bump `CACHE_NAME` (the v1.3.0 release uses `lumen-shell-v1.3.0` and precaches the calendar/extra-plan modules plus `morningChooser.js`, `sessionPrefs.js`, `merge.js`, `github.js`, `sync.js`). After updating, reload the online app once or twice so the new service worker takes over; existing local data and sync settings are preserved.
+To update later, push the changed files. The service worker is **network-first**, so online launches get fresh files automatically; if you added or removed files in `sw.js`'s precache list, bump `CACHE_NAME` (the v1.4.0 release uses `lumen-shell-v1.4.0` and precaches all new v1.4 modules — assets, importers, stats, cards, exam planner, reminders, backups — plus the v1.3/v1.2 modules). After updating, reload the online app once or twice so the new service worker takes over; existing local data and sync settings are preserved.
 
 ### Netlify (drag-and-drop or Git)
 - **Fastest:** go to [app.netlify.com/drop](https://app.netlify.com/drop) and drag the `flashcards-pwa` folder onto the page. Netlify gives you an HTTPS URL immediately.
@@ -310,9 +349,9 @@ To update later, push the changed files. The service worker is **network-first**
 3. Scroll down and tap **Add to Home Screen**.
 4. Keep the name **Lumen** (or rename it), then tap **Add**.
 5. Launch Lumen from its new Home Screen icon. It opens full screen (standalone), uses the Lumen icon, and should show no Safari address bar.
-6. Do one full launch while online so the service worker can cache the app shell. After that, the Home, Decks, Plan, Calendar, Settings and study screens work offline; import/plan/review without a connection. On iOS you can also long-press the Lumen icon to use the **Morning** and **Evening** quick actions (PWA shortcuts).
+6. Do one full launch while online so the service worker can cache the app shell. After that, the Home, Decks, Cards, Plan, Calendar, Stats, Settings and study screens work offline; import/plan/review without a connection. On iOS you can also long-press the Lumen icon to use the **Morning** and **Evening** quick actions (PWA shortcuts).
 
-**First run tip:** open the installed app → **Import flashcards** → choose the notes from Files (iCloud Drive/Obsidian folder) or paste Markdown → back to **Home** and tap **Morning Session**: no queue assignment is needed. Morning always retries Red cards and lets you choose which subjects add their new cards; Evening reviews only known cards (Orange/Yellow/Green) when due. Use the folder button in any session (or **Plan**) to choose a subject/sub-folder or enable **Shuffle within each subject**. Open **Calendar** to see what you reviewed each day and to plan extra reviews (full folder, known only, or new & Red only) for today or future days. For PC ↔ phone sync, set up **Settings → Cloud sync** (private repository + fine-grained token). Export a backup from **Settings** before clearing Safari data.
+**First run tip:** open the installed app → **Import flashcards** → choose the notes from Files (iCloud Drive/Obsidian folder) or paste Markdown → back to **Home** and tap **Morning Session**: no queue assignment is needed. Morning always retries Red cards and lets you choose which subjects add their new cards; Evening reviews only known cards (Orange/Yellow/Green) when due. Use the folder button in any session (or **Plan**) to choose a subject/sub-folder or enable **Shuffle within each subject**. Open **Calendar** to see what you reviewed each day, plan extra reviews (full folder, known only, or new & Red only) or create an **Exam plan**; open **Stats** for forecast/retention and **Browse cards** for search, suspension, folder pause and Obsidian links. In **Settings** you can add images/audio, set daily new-card limits, pause new cards, limit session time and enable local reminders. For PC ↔ phone sync, set up **Settings → Cloud sync** (private repository + fine-grained token). Export a backup from **Settings** before clearing Safari data (attachment blobs are device-local, not in the JSON).
 
 ---
 
@@ -325,16 +364,15 @@ python -m http.server 8080
 # open http://localhost:8080/tests/test.html
 ```
 
-Expected shipped result: **59 passed · 1 skipped** (scheduler math, Red/Morning/Evening transitions, tuning sequences, previews, parser incl. inline SR seeds, schedule importer, Markdown/KaTeX/XSS/SVG safety, calendar month/history helpers, extra-plan sync merging, and cloud-sync merge/tombstone/domain/review-log/config helpers). The skipped test is the optional live-fixture check; if you temporarily add real notes to `tests/fixtures/` (`a04.md`, `fsm05.md`, `p02.md`, `stm00.md`, `tmm05.md`), it runs those too. Cloud transport and the two-device flow were additionally exercised against an in-memory GitHub Contents API mock (connect, bad-token error, phone rating → auto push → PC pull, PC card import → phone pull, reload startup sync, offline error → recovery), and a headless-Chrome end-to-end flow covered the Morning subject chooser, in-session folder/shuffle sheet, Calendar history, planning/editing/starting/deleting extra reviews, extra-session completion and algorithm counts remaining intact.
+Expected shipped result: **74 passed · 1 skipped** (scheduler math, Red/Morning/Evening transitions, tuning sequences, previews, parser incl. inline SR seeds and cloze, schedule importer, Markdown/KaTeX/XSS/SVG safety + local media resolver, CSV/TSV/Anki importers, calendar month/history, stats forecast/mastery, exam model, reminders, `.ics` export, extra/exam plan and cloud merge/tombstone/domain/review-log/config helpers). The skipped test is the optional live-fixture check; if you temporarily add real notes to `tests/fixtures/` (`a04.md`, `fsm05.md`, `p02.md`, `stm00.md`, `tmm05.md`), it runs those too. Cloud transport and the two-device flow were additionally exercised against an in-memory GitHub Contents API mock (connect, bad-token error, phone rating → auto push → PC pull, PC card import → phone pull, reload startup sync, offline error → recovery, extra plan create/complete/delete sync). Headless-Chrome end-to-end flows covered the Morning subject chooser, folder/shuffle sheet, Calendar history, extra/exam plans and rebalancing, .ics and subject backup, Cards browser (search, leech, suspend, reset, pause folder, Obsidian links), Stats, local image/audio + cloze import/rendering, resume + undo + time limit, daily new-card limit + pause-new, and reminder UI with a stubbed Notification API.
 
 ---
 
 ## Ideas for the next iterations
 The code is split so these can be added without touching the scheduler core:
-- **Advanced statistics:** build on `state.reviewLog` and the Calendar history with retention trends and per-subject charts.
-- **Custom filters/limits:** extend `getQueueSession()` in `store.js` (e.g., daily new-card cap, tag filters) before sorting.
-- **Images/audio:** attachments currently become Markdown chips; store blobs in IndexedDB and render `![[file]]` embeds from a blob URL map in `markdown.js`.
-- **Cloze deletions / more card syntaxes:** extend `extractCards()` in `parser.js`.
+- **Advanced charts / trends:** retention over time, per-subject history graphs and exam readiness scores built on `state.reviewLog`.
+- **Tag filters / custom filters:** extend `getQueueSession()` in `store.js` before sorting (e.g., filter by Obsidian tag or card metadata).
+- **More media:** video embeds, image zoom/lightbox in cards and syncing attachments as optional binary blobs (currently device-local in IndexedDB).
 - **Alternative scheduler modes:** keep `simulateReview()` pure and add presets around the constants at the top of `scheduler.js`.
 - **New tab:** add the view module under `views/`, register it in `TABS` and `renderCurrentView()` in `main.js`, and an `[data-action]` button where needed.
 

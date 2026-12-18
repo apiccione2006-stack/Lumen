@@ -10,6 +10,11 @@ import * as md from '../js/markdown.js';
 import { mergeStates, stableStringify } from '../js/merge.js';
 import { parseRepoInput, normalizeToken, normalizeSyncConfig, toBase64Utf8, fromBase64Utf8 } from '../js/github.js';
 import { buildMonthCells, getDayCards, shiftMonthKey, summarizeHistory } from '../js/calendarModel.js';
+import { buildExtrasIcs } from '../js/calendarExport.js';
+import { assessExamLoad, computeExamDates, examDaysRemaining } from '../js/examModel.js';
+import { cleanAnkiField, parseDelimitedCards, parseDelimitedRows } from '../js/importers.js';
+import { buildForecast, countNewIntroduced, forecastWindow, masteryCounts, summarizeLog } from '../js/statsModel.js';
+import { nextOccurrence } from '../js/reminders.js';
 
 const results = [];
 let group = 'General';
@@ -533,6 +538,7 @@ function makeState(over = {}) {
     schedule: { morning: { decks: ['deck'], cards: [] }, evening: { decks: ['deck'], cards: [] } },
     reviewLog: [],
     extraPlans: [],
+    examPlans: [],
     updatedAt: T,
     meta,
     tombstones: { cards: {}, sources: {} },
@@ -776,6 +782,199 @@ test('mergeStates unions extra plans, keeps newest edits and deleted tombstones'
 test('UTF-8 base64 round-trip keeps accents, math symbols and emoji', () => {
   const text = 'Perché ∫ f(x) dx ≠ 0 — flashcard 🚀\n"quotes" & <tags>';
   eq(fromBase64Utf8(toBase64Utf8(text)), text);
+});
+
+/* ============================ v1.4 features ============================== */
+
+section('Parser — cloze deletions');
+
+test('==cloze== blocks become one card per cloze; other clozes stay visible', () => {
+  const text = 'The capital of Italy is ==Rome== and the river is ==Tiber==.\n\nInline `==code==` stays plain here.\n\nFront :: Back';
+  const src = parser.parseSource({ text, fileName: 'Cloze.md', fallbackDeck: 'Geo' });
+  eq(src.cards.length, 3);
+  const clozeCards = src.cards.filter((c) => c.front.startsWith('The capital'));
+  eq(clozeCards.length, 2);
+  includes(clozeCards[0].front, '[…]');
+  includes(clozeCards[0].front, 'Tiber');
+  excludes(clozeCards[0].front, '==Rome==');
+  includes(clozeCards[0].back, '==Rome==');
+  includes(clozeCards[1].front, 'Rome');
+  includes(clozeCards[1].front, '[…]');
+  includes(clozeCards[1].back, '==Tiber==');
+  eq(src.cards[2].front, 'Front');
+});
+
+test('cloze syntax inside fenced code does not create cards', () => {
+  const src = parser.parseSource({ text: '```\nconst x = "==not a cloze==";\n```', fileName: 'Code.md', fallbackDeck: 'Code' });
+  eq(src.cards.length, 0);
+});
+
+test('highlight/cloze marks render safely in Markdown', () => {
+  const html = md.renderMarkdown('The answer is ==Rome== & <b>more</b>.');
+  includes(html, '<mark>Rome</mark>');
+  includes(html, '&lt;b&gt;more&lt;/b&gt;');
+  excludes(html, '<b>more</b>');
+});
+
+section('Markdown — local images & audio');
+
+test('asset resolver renders local images and audio, missing files stay chips', () => {
+  md.setAssetResolver((src) => (src === 'diagram.png' ? 'blob:lumen-img' : src === 'clip.mp3' ? 'blob:lumen-audio' : null));
+  try {
+    const html = md.renderMarkdown('![[diagram.png]]\n\n![[clip.mp3]]\n\n![alt text](diagram.png)\n\n![[missing.png]]');
+    includes(html, '<img class="md-image" src="blob:lumen-img"');
+    includes(html, '<audio class="md-audio" controls preload="metadata" src="blob:lumen-audio">');
+    includes(html, 'alt="alt text"');
+    includes(html, 'missing.png');
+    includes(html, 'md-attachment');
+  } finally {
+    md.setAssetResolver(null);
+  }
+});
+
+section('Exam planner — model');
+
+test('exam dates follow light/medium/intense and always include the day before', () => {
+  eq(computeExamDates('2026-12-18', '2026-12-24', 'light'), ['2026-12-18', '2026-12-21', '2026-12-23']);
+  eq(computeExamDates('2026-12-18', '2026-12-24', 'medium'), ['2026-12-18', '2026-12-20', '2026-12-22', '2026-12-23']);
+  eq(computeExamDates('2026-12-18', '2026-12-24', 'intense'), ['2026-12-18', '2026-12-19', '2026-12-20', '2026-12-21', '2026-12-22', '2026-12-23']);
+  eq(computeExamDates('2026-12-18', '2026-12-19', 'light'), ['2026-12-18']);
+  eq(computeExamDates('2026-12-18', '2026-12-18', 'intense'), []);
+  eq(examDaysRemaining('2026-12-18', '2026-12-24'), 6);
+});
+
+test('exam workload assessment levels follow cards and sessions', () => {
+  eq(assessExamLoad({ totalCards: 50, sessions: 4, examDate: '2026-12-24', today: '2026-12-18' }).level, 'sustainable');
+  eq(assessExamLoad({ totalCards: 120, sessions: 4, examDate: '2026-12-24', today: '2026-12-18' }).level, 'moderate');
+  eq(assessExamLoad({ totalCards: 220, sessions: 2, examDate: '2026-12-24', today: '2026-12-18' }).level, 'heavy');
+  eq(assessExamLoad({ totalCards: 10, sessions: 0, examDate: '2026-12-18', today: '2026-12-18' }).level, 'empty');
+  eq(assessExamLoad({ totalCards: 0, sessions: 4, examDate: '2026-12-24', today: '2026-12-18' }).level, 'empty');
+});
+
+test('mergeStates unions exam plans, preserves examId and new-card log flag', () => {
+  const local = makeState({
+    updatedAt: T + 200,
+    examPlans: [{ id: 'e1', title: 'Analisi', examDate: '2026-12-24', deckId: 'deck', intensity: 'medium', createdAt: T, updatedAt: T + 100, deletedAt: 0 }],
+    extraPlans: [{ id: 'p1', date: '2026-12-20', mode: 'all', deckId: 'deck', examId: 'e1', createdAt: T, updatedAt: T + 100, doneAt: null, deletedAt: 0 }],
+    reviewLog: [{ d: '2026-12-18', t: T + 100, r: 'green', c: 'c1', n: 1 }],
+  });
+  const remote = makeState({
+    updatedAt: T + 300,
+    examPlans: [{ id: 'e1', title: 'Analisi II', examDate: '2026-12-24', deckId: 'deck', intensity: 'light', createdAt: T, updatedAt: T + 200, deletedAt: 0 }],
+    extraPlans: [],
+    reviewLog: [{ d: '2026-12-18', t: T + 100, r: 'green', c: 'c1', n: 0 }, { d: '2026-12-17', t: T + 50, r: 'red', c: 'c2', n: 0 }],
+  });
+  const merged = mergeStates(local, remote);
+  eq(merged.examPlans[0].title, 'Analisi II');
+  eq(merged.examPlans[0].intensity, 'light');
+  eq(merged.extraPlans[0].examId, 'e1');
+  eq(merged.reviewLog.length, 2);
+  eq(countNewIntroduced(merged.reviewLog, '2026-12-18'), 1);
+});
+
+section('Importers — CSV / TSV / Anki');
+
+test('CSV parser handles quotes, commas and embedded newlines', () => {
+  const rows = parseDelimitedRows('Front,Back,Folder\n"Capital, Italy?","Rome ""the city""",Geography::Europe\n"Line one\nline two",Answer,');
+  eq(rows.length, 3);
+  eq(rows[1][0], 'Capital, Italy?');
+  eq(rows[1][1], 'Rome "the city"');
+  eq(rows[2][0], 'Line one\nline two');
+});
+
+test('Anki HTML cleanup converts breaks/entities and strips tags', () => {
+  const clean = cleanAnkiField('<div>Question<br>second line</div> &amp; <b>bold</b>');
+  eq(clean, 'Question\nsecond line\n & bold');
+});
+
+test('parseDelimitedCards groups by folder, skips headers and treats tags as fallback deck', () => {
+  const text = 'Front,Back,Folder\n"Capital, Italy?","Rome",Geography::Europe\nPhotosynthesis,"<div>Plants<br>make food</div>",tag1 tag2\nQuestion 2,Answer 2,';
+  const res = parseDelimitedCards(text, { fileName: 'Anki.csv', fallbackDeck: 'Anki / Deck' });
+  eq(res.rows, 3);
+  eq(res.skipped, 0);
+  eq(res.sources.length, 2);
+  const geo = res.sources.find((s) => s.deckId === 'geography/europe');
+  const fallback = res.sources.find((s) => s.deckId === 'anki/deck');
+  eq(geo.cards.length, 1);
+  eq(geo.cards[0].front, 'Capital, Italy?');
+  eq(fallback.cards.length, 2);
+  eq(fallback.cards[0].back, 'Plants\nmake food');
+});
+
+test('parseDelimitedCards reads Anki TSV separator header', () => {
+  const text = '#separator:Tab\n#html:true\nFront\tBack\tTags\nQ1\tA1\ttagA tagB\nQ2\t<div>A2</div>\t\n';
+  const res = parseDelimitedCards(text, { fileName: 'Anki.txt', fallbackDeck: 'Anki' });
+  eq(res.delimiter, '\t');
+  eq(res.rows, 2);
+  eq(res.sources[0].cards.map((c) => c.back), ['A1', 'A2']);
+});
+
+section('Stats — forecast & retention');
+
+test('forecast buckets overdue/due into today and projects known intervals', () => {
+  const mk = (over) => ({ srs: { reviews: 1, interval: 2, lastRating: 'yellow', pendingQueue: null, suspended: false, ...over } });
+  const cards = [
+    { srs: { reviews: 0, due: '2026-12-18', interval: 0, suspended: false } },
+    mk({ due: '2026-12-16' }),
+    mk({ due: '2026-12-18' }),
+    mk({ due: '2026-12-20' }),
+    mk({ due: '2026-12-21', suspended: true }),
+    mk({ due: '2026-12-18', interval: 0, lastRating: 'red', pendingQueue: 'morning' }),
+  ];
+  const f = buildForecast(cards, '2026-12-18', 7);
+  eq(f.days.map((d) => d.count), [3, 0, 1, 0, 0, 0, 0]);
+  eq(f.overdue, 1);
+  eq(f.scheduledTotal, 4);
+  const w = forecastWindow(cards, '2026-12-18', 30);
+  eq(w.peak, { date: '2026-12-18', count: 3 });
+});
+
+test('log summary, mastery and new-card introductions', () => {
+  const log = [
+    { d: '2026-12-18', t: 1, r: 'red', c: 'a', n: 1 },
+    { d: '2026-12-18', t: 2, r: 'green', c: 'b', n: 1 },
+    { d: '2026-12-17', t: 0, r: 'yellow', c: 'c', n: 0 },
+  ];
+  const all = summarizeLog(log);
+  eq([all.total, all.activeDays, all.ratings.red, all.ratings.green, all.ratings.yellow], [3, 2, 1, 1, 1]);
+  eq(Math.round(all.retention * 100), 67);
+  eq(countNewIntroduced(log, '2026-12-18'), 2);
+  const cards = [
+    { srs: { reviews: 0, interval: 0 } },
+    { srs: { reviews: 1, interval: 1, due: '2026-12-18', lastRating: 'orange', pendingQueue: null, suspended: false } },
+    { srs: { reviews: 1, interval: 0, due: '2026-12-18', lastRating: 'red', pendingQueue: 'morning', suspended: false } },
+    { srs: { reviews: 2, interval: 4, due: '2026-12-20', lastRating: 'green', pendingQueue: null, suspended: true } },
+  ];
+  eq(masteryCounts(cards, '2026-12-18'), { total: 4, new: 1, learning: 1, known: 1, suspended: 1, due: 2 });
+});
+
+section('Reminders & calendar export');
+
+test('nextOccurrence picks today if time is still ahead, else tomorrow', () => {
+  const morning = new Date(2026, 11, 18, 7, 30);
+  const evening = new Date(2026, 11, 18, 21, 0);
+  const n1 = nextOccurrence(morning, '08:00');
+  eq([n1.getDate(), n1.getHours(), n1.getMinutes()], [18, 8, 0]);
+  const n2 = nextOccurrence(evening, '20:00');
+  eq([n2.getDate(), n2.getHours(), n2.getMinutes()], [19, 20, 0]);
+});
+
+test('buildExtrasIcs exports active future plans as all-day VEVENTs', () => {
+  const plans = [
+    { id: 'p1', date: '2026-12-20', mode: 'known', deckId: 'analysis', doneAt: null, deletedAt: 0, updatedAt: 123456 },
+    { id: 'p2', date: '2026-12-21', mode: 'all', deckId: null, doneAt: 5, deletedAt: 0, updatedAt: 123 },
+    { id: 'p3', date: '2026-12-22', mode: 'all', deckId: null, doneAt: null, deletedAt: 9, updatedAt: 123 },
+    { id: 'p4', date: '2026-12-18', mode: 'learning', deckId: 'physics', doneAt: null, deletedAt: 0, updatedAt: 123 },
+  ];
+  const ics = buildExtrasIcs(plans, { today: '2026-12-18', scopeLabel: (p) => (p.deckId === 'analysis' ? 'Analysis, II' : p.deckId || 'All subjects') });
+  includes(ics, 'BEGIN:VCALENDAR');
+  eq((ics.match(/BEGIN:VEVENT/g) || []).length, 2);
+  includes(ics, 'UID:p1@lumen.local');
+  includes(ics, 'DTSTART;VALUE=DATE:20261220');
+  includes(ics, 'DTEND;VALUE=DATE:20261221');
+  includes(ics, 'Analysis\\, II');
+  excludes(ics, 'UID:p2@lumen.local');
+  excludes(ics, 'UID:p3@lumen.local');
 });
 
 /* ================================= render ================================ */

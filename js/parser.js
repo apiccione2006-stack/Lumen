@@ -221,6 +221,57 @@ function trimBlankLines(lines) {
   return lines.slice(start, end);
 }
 
+/** Find `==cloze==` spans outside fenced/inline code and math. */
+function findClozeMatches(blockRaw) {
+  const lines = String(blockRaw || '').split('\n');
+  let fence = null;
+  let offset = 0;
+  const matches = [];
+  for (const rawLine of lines) {
+    const lineStart = offset;
+    offset += rawLine.length + 1;
+    const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(rawLine);
+    if (fence) {
+      if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length && !rawLine.trim().slice(fenceMatch[1].length).trim()) fence = null;
+      continue;
+    }
+    if (fenceMatch) { fence = fenceMatch[1]; continue; }
+    const masked = maskProtectedInline(rawLine);
+    const re = /==([^=\n](?:[^\n]*?[^=\n])?)==/g;
+    let m;
+    while ((m = re.exec(masked))) {
+      const start = lineStart + m.index;
+      const end = start + m[0].length;
+      const content = rawLine.slice(m.index + 2, m.index + m[0].length - 2);
+      if (content.trim()) matches.push({ start, end, content });
+    }
+  }
+  return matches;
+}
+
+/** Obsidian Spaced Repetition clozes (`==answer==`): one card per cloze. */
+function extractClozeCards(blockRaw, blockSeed) {
+  const trimmedBlock = String(blockRaw || '').trim();
+  if (!trimmedBlock || /^(>|#{1,6}\s|\||<!--)/.test(trimmedBlock)) return [];
+  const matches = findClozeMatches(blockRaw);
+  if (!matches.length) return [];
+  const out = [];
+  for (let target = 0; target < matches.length; target++) {
+    let front = '';
+    let cursor = 0;
+    matches.forEach((m, index) => {
+      front += blockRaw.slice(cursor, m.start);
+      front += index === target ? '[…]' : blockRaw.slice(m.start + 2, m.end - 2);
+      cursor = m.end;
+    });
+    front += blockRaw.slice(cursor);
+    const cleanFront = front.trim();
+    const cleanBack = trimmedBlock; // keep ==…== so the renderer highlights the answers
+    if (cleanFront && cleanBack) out.push({ front: cleanFront, back: cleanBack, seed: blockSeed || null });
+  }
+  return out;
+}
+
 /** Extract raw {front, back, seed} cards from the note body (frontmatter already removed). */
 export function extractCards(body) {
   const cards = [];
@@ -246,6 +297,7 @@ export function extractCards(body) {
 
     // Style 2: one inline `Front :: Back` card per line. Keep the raw lines
     // here because SR comments may sit on the same line as the card.
+    const cardsBeforeInline = cards.length;
     let fence = null;
     const rawLines = trimBlankLines(blockRaw.split('\n'));
     const contentLines = rawLines.filter((line) => {
@@ -279,6 +331,12 @@ export function extractCards(body) {
       const back = cleanLine.slice(idx + 2).trim();
       if (front && back) cards.push({ front, back, seed: lineSeed });
       else if (front || back) warnings.push('Skipped an inline card with an empty side.');
+    }
+
+    // Style 3: cloze deletion blocks (`The capital is ==Rome==.`).
+    if (cards.length === cardsBeforeInline) {
+      const clozes = extractClozeCards(blockRaw, blockSeed);
+      if (clozes.length) cards.push(...clozes);
     }
   }
 

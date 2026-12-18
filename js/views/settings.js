@@ -6,6 +6,10 @@ import * as store from '../store.js';
 import { icon } from '../icons.js';
 import { toast, confirmDialog, alertDialog } from '../ui.js';
 import { escapeHtml, formatBytes, formatShortDate, pluralize, APP_VERSION } from '../utils.js';
+import { loadSessionPrefs, saveSessionPrefs } from '../sessionPrefs.js';
+import { loadReminderPrefs, saveReminderPrefs, reminderPermission } from '../reminders.js';
+import { loadObsidianVault, saveObsidianVault } from '../obsidian.js';
+import { assetsSummary, listAssets, saveAssetFiles } from '../assets.js';
 
 const SOURCE_ICONS = { file: 'fileText', paste: 'clipboard', sample: 'sparkles' };
 
@@ -146,6 +150,96 @@ function renderTuningPanel(app) {
         ? `<div class="tune-tree" role="group" aria-label="Deck scheduling settings">${decks.map((deck) => tuningRow(deck, { derived, expanded })).join('')}</div>`
         : `<div class="mini-empty">No decks yet. Import notes to tune their scheduling.</div>`}
       <p class="field-hint">The ease multiplier scales intervals <em>after</em> a card’s first successful review (0.75× is gentler, 1.25× is faster). Max interval caps how long any card can wait. Changes apply from the next rating — existing due dates are untouched.</p>
+    </section>`;
+}
+
+function renderStudyLimitsPanel() {
+  const prefs = loadSessionPrefs();
+  const rem = loadReminderPrefs();
+  const permission = reminderPermission();
+  const active = rem.enabled && permission === 'granted';
+  const limitChoices = [0, 10, 15, 20, 25, 30, 45, 60, 90];
+  if (prefs.sessionTimeLimit && !limitChoices.includes(Number(prefs.sessionTimeLimit))) limitChoices.push(Number(prefs.sessionTimeLimit));
+  limitChoices.sort((a, b) => a - b);
+  const permissionLabel = permission === 'granted'
+    ? 'Notifications allowed on this device'
+    : permission === 'denied'
+      ? 'Notifications blocked — allow them in browser/site settings'
+      : permission === 'unsupported'
+        ? 'Notifications are not supported in this browser'
+        : 'Enabling asks for notification permission';
+  return `
+    <section class="panel settings-panel" aria-labelledby="set-limits">
+      <div class="panel-head">
+        <div>
+          <h2 id="set-limits">Study limits &amp; reminders</h2>
+          <p>Device-local limits for new cards and session length, plus optional local study reminders.</p>
+        </div>
+      </div>
+      <div class="study-limit-grid">
+        <label class="field" for="study-daily-new">
+          <span class="field-label">Daily new-card limit <span class="field-optional">0 = no limit</span></span>
+          <input type="number" id="study-daily-new" class="input" min="0" max="999" step="1" inputmode="numeric" data-study-pref="dailyNewLimit" value="${prefs.dailyNewLimit}">
+        </label>
+        <label class="field" for="study-time-limit">
+          <span class="field-label">Session time limit <span class="field-optional">pauses &amp; saves session</span></span>
+          <select id="study-time-limit" class="input" data-study-pref="sessionTimeLimit">
+            ${limitChoices.map((m) => `<option value="${m}"${Number(prefs.sessionTimeLimit) === m ? ' selected' : ''}>${m === 0 ? 'No time limit' : `${m} minutes`}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <label class="switch-row study-pause-switch">
+        <input type="checkbox" id="study-pause-new" data-study-pref="pauseNew"${prefs.pauseNew ? ' checked' : ''}>
+        <span class="switch" aria-hidden="true"></span>
+        <span class="switch-row__copy"><strong>Pause new cards</strong><small>Morning keeps retrying Red/learning cards only; no new cards are added until you turn this off.</small></span>
+      </label>
+      <p class="field-hint" id="study-limits-status" role="status">The daily new-card limit counts first-time new cards in Morning; Red retries are never limited. A time limit pauses the session and saves it for Resume on Home.</p>
+
+      <div class="study-reminders">
+        <div class="study-reminders__head">
+          <div>
+            <strong>${icon('bell', '', 17)} Study reminders</strong>
+            <span class="study-reminders__status${active ? ' is-on' : ''}">${active ? 'On' : 'Off'} · ${escapeHtml(permissionLabel)}</span>
+          </div>
+          <div class="button-row">
+            <button type="button" class="btn btn-sm ${active ? 'btn-secondary' : 'btn-primary'}" data-reminder-toggle>${active ? 'Turn off' : 'Enable reminders'}</button>
+            <button type="button" class="btn btn-sm btn-secondary" data-reminder-test>${icon('bell', '', 15)} Test</button>
+          </div>
+        </div>
+        <div class="study-reminders__times">
+          <label class="field" for="reminder-morning"><span class="field-label">Morning</span><input type="time" id="reminder-morning" class="input" data-reminder-time="morning" value="${rem.morning}"></label>
+          <label class="field" for="reminder-evening"><span class="field-label">Evening</span><input type="time" id="reminder-evening" class="input" data-reminder-time="evening" value="${rem.evening}"></label>
+          <label class="field" for="reminder-extras"><span class="field-label">Extra plans</span><input type="time" id="reminder-extras" class="input" data-reminder-time="extras" value="${rem.extras}"></label>
+        </div>
+        <p class="field-hint">Reminders are local notifications (no server/push). They fire while Lumen is open — including an installed PWA left in the background — and only when there is something ready to review or planned for that day. If the OS fully closes the app, open Lumen to see your sessions and plans.</p>
+      </div>
+    </section>`;
+}
+
+function renderAttachmentsPanel() {
+  const summary = assetsSummary();
+  const list = listAssets();
+  const vault = loadObsidianVault();
+  return `
+    <section class="panel settings-panel" aria-labelledby="set-attachments">
+      <div class="panel-head panel-head--row">
+        <div>
+          <h2 id="set-attachments">Attachments &amp; Obsidian links</h2>
+          <p>Images and audio embedded in your cards are stored offline in IndexedDB on this device (not in the text sync file).</p>
+        </div>
+        <span class="attachment-summary">${summary.count ? `${pluralize(summary.count, 'attachment')} · ${formatBytes(summary.bytes)}` : 'No attachments yet'}</span>
+      </div>
+      <label class="field" for="obsidian-vault-input">
+        <span class="field-label">Obsidian vault name <span class="field-optional">optional, used for “Open in Obsidian” links</span></span>
+        <input type="text" id="obsidian-vault-input" class="input" value="${escapeHtml(vault)}" placeholder="e.g. Università" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="button-row attachment-actions">
+        <button type="button" class="btn btn-secondary" data-attachments-browse>${icon('image', '', 17)} Add images / audio</button>
+        ${summary.count ? `<button type="button" class="btn btn-danger-soft" data-action="clear-attachments">${icon('trash', '', 17)} Remove all attachments</button>` : ''}
+        <input type="file" id="assets-file-input" class="visually-hidden" accept="image/*,audio/*" multiple tabindex="-1">
+      </div>
+      ${list.length ? `<ul class="asset-list">${list.slice(0, 12).map((asset) => `<li><span class="asset-list__icon">${icon(asset.kind === 'audio' ? 'clock' : 'image', '', 16)}</span><span class="asset-list__name">${escapeHtml(asset.name)}</span><small>${formatBytes(asset.size)}</small></li>`).join('')}${list.length > 12 ? `<li class="asset-list__more">+${list.length - 12} more attachments</li>` : ''}</ul>` : ''}
+      <p class="field-hint">Folder imports in <b>Import flashcards</b> automatically register image/audio files next to your notes; you can also add them here. Use <code>![[diagram.png]]</code> or <code>![[clip.mp3]]</code> in a card. Attachments stay device-local: add them on the phone too if you sync cards.</p>
     </section>`;
 }
 
@@ -312,6 +406,8 @@ export function renderSettings(app = {}) {
           </div>
         </section>
 
+        ${renderStudyLimitsPanel()}
+
         ${renderCloudSyncPanel(app)}
 
         ${renderTuningPanel(app)}
@@ -338,10 +434,15 @@ export function renderSettings(app = {}) {
               <h2 id="set-library">Library</h2>
               <p>${pluralize(sources.length, 'source')} · ${pluralize(state.cards.length, 'card')} · ${pluralize(deckCount, 'deck')}. Stored only on this device (${formatBytes(dataSize)}).</p>
             </div>
-            <button type="button" class="btn btn-primary btn-sm" data-action="open-import">${icon('plus', '', 17)} Import</button>
+            <div class="button-row">
+              <button type="button" class="btn btn-secondary btn-sm" data-action="navigate" data-tab="cards">${icon('search', '', 17)} Browse cards</button>
+              <button type="button" class="btn btn-primary btn-sm" data-action="open-import">${icon('plus', '', 17)} Import</button>
+            </div>
           </div>
           ${sources.length ? `<ul class="source-list">${sources.map(sourceRow).join('')}</ul>` : `<div class="mini-empty">No sources yet. Imported notes and pasted Markdown will appear here.</div>`}
         </section>
+
+        ${renderAttachmentsPanel()}
 
         <section class="panel settings-panel" aria-labelledby="set-install">
           <div class="panel-head">
@@ -367,6 +468,7 @@ export function renderSettings(app = {}) {
           </div>
           <div class="button-row">
             <button type="button" class="btn btn-secondary" data-action="export-backup">${icon('download', '', 18)} Export backup</button>
+            <button type="button" class="btn btn-secondary" data-action="export-subject-backup">${icon('folder', '', 18)} Export subject…</button>
             <button type="button" class="btn btn-secondary" data-action="import-backup">${icon('upload', '', 18)} Restore backup</button>
           </div>
           <input type="file" id="backup-file-input" class="visually-hidden" accept="application/json,.json" tabindex="-1">
@@ -448,4 +550,93 @@ export function mountSettings(root, app) {
       requestAnimationFrame(() => window.scrollTo(0, scrollY));
     });
   });
+
+  // Study limits (device-local session prefs).
+  root.querySelectorAll('[data-study-pref]').forEach((el) => {
+    el.addEventListener('change', () => {
+      const field = el.dataset.studyPref;
+      let value;
+      if (el.type === 'checkbox') value = el.checked;
+      else if (field === 'dailyNewLimit') {
+        value = Math.max(0, Math.min(999, Math.floor(Number(el.value) || 0)));
+        el.value = String(value);
+      } else value = Number(el.value) || 0;
+      saveSessionPrefs({ [field]: value });
+      const status = root.querySelector('#study-limits-status');
+      if (status) {
+        const msg = field === 'pauseNew'
+          ? (value ? 'New cards paused. Red retries still run in Morning.' : 'New cards resumed.')
+          : field === 'dailyNewLimit'
+            ? (value ? `Daily new-card limit set to ${value}.` : 'Daily new-card limit removed.')
+            : (value ? `Session time limit set to ${value} minutes.` : 'Session time limit removed.');
+        status.textContent = `${msg} Saved on this device.`;
+      }
+    });
+  });
+
+  // Reminder enable/disable + test.
+  const remToggle = root.querySelector('[data-reminder-toggle]');
+  if (remToggle) {
+    remToggle.addEventListener('click', async () => {
+      const prefs = loadReminderPrefs();
+      const scrollY = window.scrollY;
+      if (prefs.enabled) {
+        app.reminders.disable();
+        toast('Study reminders turned off.', { tone: 'default' });
+      } else {
+        const res = await app.reminders.enable();
+        if (res.ok) toast('Study reminders enabled on this device.', { tone: 'success' });
+        else if (res.permission === 'unsupported') toast('Notifications are not supported in this browser.', { tone: 'error' });
+        else if (res.permission === 'denied') toast('Notifications are blocked. Allow them in browser/site settings and try again.', { tone: 'error', duration: 4200 });
+        else toast('Notification permission was not granted.', { tone: 'error' });
+      }
+      app.refresh({ preserveScroll: true });
+      requestAnimationFrame(() => window.scrollTo(0, scrollY));
+    });
+  }
+  const remTest = root.querySelector('[data-reminder-test]');
+  if (remTest) {
+    remTest.addEventListener('click', async () => {
+      const res = await app.reminders.sendTest();
+      if (res.ok) toast('Test notification sent.', { tone: 'success' });
+      else if (res.permission === 'unsupported') toast('Notifications are not supported in this browser.', { tone: 'error' });
+      else if (res.permission === 'denied') toast('Notifications are blocked in browser/site settings.', { tone: 'error', duration: 4200 });
+      else toast('Notification permission was not granted.', { tone: 'error' });
+    });
+  }
+  root.querySelectorAll('[data-reminder-time]').forEach((el) => {
+    el.addEventListener('change', () => {
+      const field = el.dataset.reminderTime;
+      saveReminderPrefs({ [field]: el.value });
+      app.reminders.reschedule();
+      toast('Reminder time saved.', { tone: 'default', duration: 1800 });
+    });
+  });
+
+  // Obsidian vault name for deep links.
+  const vaultInput = root.querySelector('#obsidian-vault-input');
+  if (vaultInput) {
+    vaultInput.addEventListener('change', () => {
+      saveObsidianVault(vaultInput.value);
+      toast(vaultInput.value.trim() ? 'Obsidian vault name saved on this device.' : 'Obsidian vault name cleared.', { tone: 'default', duration: 2000 });
+    });
+  }
+
+  // Direct attachment import.
+  const assetsInput = root.querySelector('#assets-file-input');
+  const assetsBrowse = root.querySelector('[data-attachments-browse]');
+  if (assetsBrowse && assetsInput) assetsBrowse.addEventListener('click', () => assetsInput.click());
+  if (assetsInput) {
+    assetsInput.addEventListener('change', async () => {
+      const files = [...(assetsInput.files || [])];
+      assetsInput.value = '';
+      if (!files.length) return;
+      const result = await saveAssetFiles(files.map((file) => ({ file, path: file.webkitRelativePath || file.name })));
+      const scrollY = window.scrollY;
+      if (result.saved) toast(`${pluralize(result.saved, 'attachment')} stored offline on this device.`, { tone: 'success' });
+      else toast(result.error || 'No supported image/audio files were selected.', { tone: 'error' });
+      app.refresh({ preserveScroll: true });
+      requestAnimationFrame(() => window.scrollTo(0, scrollY));
+    });
+  }
 }

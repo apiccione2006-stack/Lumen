@@ -16,6 +16,22 @@
  */
 
 import { escapeHtml } from './utils.js';
+import { assetKind, resolveAssetUrl } from './assets.js';
+
+let assetResolver = null;
+
+/** Override attachment resolution (tests can pass a fake resolver; null restores IndexedDB). */
+export function setAssetResolver(fn) {
+  assetResolver = typeof fn === 'function' ? fn : null;
+}
+
+function resolveAsset(src) {
+  try {
+    return (assetResolver || resolveAssetUrl)(src);
+  } catch (err) {
+    return null;
+  }
+}
 import { icon } from './icons.js';
 
 const PH_OPEN = '\uE000';
@@ -416,8 +432,19 @@ function renderInlineToken(token, tokens) {
       return `<code class="md-code-inline">${escapeHtml(token.code)}</code>`;
     case 'literal':
       return escapeHtml(token.value);
-    case 'embed':
+    case 'embed': {
+      const url = resolveAsset(token.target);
+      if (url) {
+        const kind = assetKind(token.target);
+        if (kind === 'image') {
+          return `<img class="md-image" src="${escapeHtml(url)}" alt="${escapeHtml(token.target)}" loading="lazy" decoding="async">`;
+        }
+        if (kind === 'audio') {
+          return `<audio class="md-audio" controls preload="metadata" src="${escapeHtml(url)}"></audio>`;
+        }
+      }
       return `<span class="md-attachment" title="Obsidian attachment (not imported)">${icon('image', 'md-attachment__icon', 14)}<span>${escapeHtml(token.target)}</span></span>`;
+    }
     case 'wikilink': {
       const label = token.alias || token.target.replace(/#/g, ' › ');
       return `<span class="md-wikilink" title="${escapeHtml(token.target)}">${escapeHtml(label)}</span>`;
@@ -430,10 +457,14 @@ function renderInlineToken(token, tokens) {
     }
     case 'image': {
       const src = safeUrl(token.src);
-      if (!src || !/^https?:\/\//i.test(src)) {
-        return `<span class="md-attachment">${icon('image', 'md-attachment__icon', 14)}<span>${escapeHtml(token.alt || token.src)}</span></span>`;
+      if (src && /^https?:\/\//i.test(src)) {
+        return `<img class="md-image" src="${escapeHtml(src)}" alt="${escapeHtml(token.alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
       }
-      return `<img class="md-image" src="${escapeHtml(src)}" alt="${escapeHtml(token.alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
+      const localUrl = resolveAsset(token.src);
+      if (localUrl) {
+        return `<img class="md-image" src="${escapeHtml(localUrl)}" alt="${escapeHtml(token.alt)}" loading="lazy" decoding="async">`;
+      }
+      return `<span class="md-attachment" title="Image not imported">${icon('image', 'md-attachment__icon', 14)}<span>${escapeHtml(token.alt || token.src)}</span></span>`;
     }
     case 'codeblock':
       return renderBlockToken(token, tokens);

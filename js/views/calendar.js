@@ -14,6 +14,9 @@ import {
   summarizeHistory,
 } from '../calendarModel.js';
 import { longDayLabel, renderExtraPlanRow } from '../extraPlanUi.js';
+import {
+  EXAM_INTENSITY_META, assessExamLoad, computeExamDates, examDaysRemaining,
+} from '../examModel.js';
 import { escapeHtml, pluralize } from '../utils.js';
 
 const RATING_LABEL = { red: 'Red', orange: 'Orange', yellow: 'Yellow', green: 'Green' };
@@ -117,12 +120,18 @@ export function renderCalendar(app) {
   const activeDays = monthDays.filter((d) => history[d]?.total > 0).length;
   const monthExtras = monthDays.reduce((sum, d) => sum + (plansByDay.get(d)?.length || 0), 0);
 
+  const exams = store.getExamPlans();
+  const exportablePlans = store.getExtraPlans().filter((plan) => !plan.doneAt && plan.date >= today);
   const header = `
     <header class="page-header">
       <div class="page-header__copy">
         <p class="eyebrow">History &amp; planning</p>
         <h1>Calendar</h1>
         <p class="page-sub">See every flashcard you reviewed each day, and plan extra reviews ahead. A planned extra is added on top of the algorithm’s Morning/Evening sessions for that day.</p>
+      </div>
+      <div class="page-actions calendar-actions">
+        <button type="button" class="btn btn-secondary" data-action="export-extras-ics"${exportablePlans.length ? '' : ' disabled'} title="Export planned extra reviews as an .ics calendar file">${icon('download', '', 17)} Export .ics</button>
+        <button type="button" class="btn btn-primary" data-action="open-exam-plan">${icon('bookOpen', '', 17)} Exam plan</button>
       </div>
     </header>`;
 
@@ -159,9 +168,48 @@ export function renderCalendar(app) {
     ? `<button type="button" class="btn btn-secondary btn-sm" data-action="open-extra-plan" data-date="${selected}">${icon('plus', '', 16)} Add extra review</button>`
     : '';
 
+  const examRows = exams.map((exam) => {
+    const days = examDaysRemaining(today, exam.examDate);
+    const passed = exam.examDate < today;
+    const scopeLabel = exam.deckId ? (store.getDeckPath(exam.deckId) || exam.deckId) : 'All subjects';
+    const dates = computeExamDates(today, exam.examDate, exam.intensity);
+    const totalCards = store.getExtraPoolSummary({ mode: 'all', deckId: exam.deckId || null }).total;
+    const assessment = assessExamLoad({ totalCards, sessions: dates.length, examDate: exam.examDate, today });
+    const meta = EXAM_INTENSITY_META[exam.intensity] || EXAM_INTENSITY_META.medium;
+    return `
+      <div class="exam-plan-row${passed ? ' is-past' : ''}">
+        <span class="exam-plan-row__icon" aria-hidden="true">${icon('bookOpen', '', 20)}</span>
+        <div class="exam-plan-row__copy">
+          <div class="exam-plan-row__top">
+            <strong>${escapeHtml(exam.title)}</strong>
+            ${passed
+              ? '<span class="exam-load-badge exam-load-badge--empty">Date passed</span>'
+              : `<span class="exam-load-badge exam-load-badge--${assessment.level}">${escapeHtml(assessment.label)}</span>`}
+          </div>
+          <small>${escapeHtml(longDayLabel(exam.examDate))}${passed ? '' : ` · ${pluralize(days, 'day')} left`} · ${escapeHtml(meta.label)} · ${escapeHtml(scopeLabel)}</small>
+          ${!passed ? `<small>${pluralize(dates.length, 'extra session')} · ${pluralize(totalCards, 'card')} each · ${escapeHtml(assessment.hint)}</small>` : '<small>Delete this plan whenever you no longer need it.</small>'}
+        </div>
+        <div class="exam-plan-row__actions">
+          <button type="button" class="btn btn-sm btn-secondary" data-action="open-exam-plan" data-exam="${escapeHtml(exam.id)}" aria-label="Edit exam plan ${escapeHtml(exam.title)}">Edit</button>
+          <button type="button" class="icon-btn extra-plan-row__delete" data-action="delete-exam-plan" data-exam="${escapeHtml(exam.id)}" aria-label="Delete exam plan ${escapeHtml(exam.title)}" title="Delete exam plan">${icon('trash', '', 17)}</button>
+        </div>
+      </div>`;
+  }).join('');
+  const examPanel = exams.length ? `
+    <section class="panel exam-plans-panel" aria-labelledby="exam-plans-title">
+      <div class="panel-head">
+        <div>
+          <h2 id="exam-plans-title">Exam plans</h2>
+          <p>Extra full-folder reviews are generated automatically before each exam. If you miss a day, the remaining days are rebased the next time Lumen refreshes on a new day.</p>
+        </div>
+      </div>
+      <div class="exam-plan-list">${examRows}</div>
+    </section>` : '';
+
   return `
     <div class="page calendar-page">
       ${header}
+      ${examPanel}
 
       <div class="calendar-layout">
         <section class="panel cal-panel" aria-labelledby="cal-month-title">

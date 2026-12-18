@@ -30,6 +30,8 @@ import { icon } from '../icons.js';
 import { openModal } from '../ui.js';
 import { loadSessionPrefs, saveSessionPrefs, shuffledCopy } from '../sessionPrefs.js';
 import { extraPlanModeMeta } from '../extraPlans.js';
+import { getMorningAllowance, morningQueryOptions, sessionTimeLimitMs } from '../studyLimits.js';
+import { loadResumeSnapshot, saveResumeSnapshot, clearResumeSnapshot } from '../sessionResume.js';
 import { escapeHtml, pluralize, formatRelativeDay, cx } from '../utils.js';
 
 const RATING_META = {
@@ -92,6 +94,7 @@ export class SessionController {
     this.scopeDeckId = null;
     this.baseDeckIds = [];
     this.morningSubjects = [];
+    this.lastAction = null;
     this.planId = null;
     this.shuffle = false;
     this.stats = null;
@@ -100,6 +103,7 @@ export class SessionController {
     this.suppressClickUntil = 0;
     this._timer = null;
     this._ro = null;
+    this._limitTimer = null;
     this._returnTab = 'home';
 
     // Delegated listeners survive every re-render of the session root.
@@ -115,6 +119,7 @@ export class SessionController {
 
   open(opts = {}) {
     this._resetRuntime();
+    clearResumeSnapshot();
     const derived = store.getDerived();
     const kind = ['morning', 'evening', 'decks', 'extra'].includes(opts.kind) ? opts.kind : 'decks';
     const includeAll = !!opts.includeAll;
@@ -122,15 +127,20 @@ export class SessionController {
     const shuffle = opts.shuffle !== undefined ? opts.shuffle === true : prefs.shuffle;
     // Morning: Red retries are always included; new cards ONLY from the
     // subjects the user explicitly chose for THIS session. Never auto-add all
-    // and never reuse a previous morning's selection.
+    // and never reuse a previous morning's selection. Daily new limit/pause
+    // applies to brand-new cards only.
     const morningSubjects = kind === 'morning'
       ? [...new Set(Array.isArray(opts.morningSubjects) ? opts.morningSubjects : [])].filter((id) => derived.decks.has(id))
       : [];
     const scopeDeckId = kind === 'morning' ? null : (opts.scopeDeckId || null);
     const baseDeckIds = kind === 'decks' ? [...new Set(opts.deckIds || [])] : [];
     const planId = kind === 'extra' && typeof opts.planId === 'string' ? opts.planId : null;
+    const allowance = kind === 'morning' ? getMorningAllowance(derived.today) : null;
     const plan = kind === 'morning'
-      ? store.getQueueSession('morning', { includeAll, scopeDeckId: null, morningSubjects })
+      ? store.getQueueSession('morning', {
+        includeAll, scopeDeckId: null, morningSubjects,
+        newCardLimit: allowance.remaining === null ? null : allowance.remaining,
+      })
       : kind === 'evening'
         ? store.getQueueSession('evening', { includeAll, scopeDeckId })
         : kind === 'extra'
@@ -161,6 +171,8 @@ export class SessionController {
     this.drag = null;
     this.backScrollable = false;
     this.suppressClickUntil = 0;
+    this.lastAction = null;
+    this.earlyFinish = false;
 
     // Titles and context line (cards mode overwrites the subtitle with the
     // current subject · sub-folder in renderCurrent()).
@@ -207,6 +219,133 @@ export class SessionController {
     this.mode = 'cards';
     this._renderShell();
     this.renderCurrent({ animateIn: true });
+    this._startTimeLimit();
+  }
+
+  /** Restore an unfinished session snapshot saved on this device. */
+  resume(snapshot = loadResumeSnapshot()) {
+    if (!snapshot || !Array.isArray(snapshot.queue) || !snapshot.kind) return false;
+    const kind = ['morning', 'evening', 'decks', 'extra'].includes(snapshot.kind) ? snapshot.kind : null;
+    if (!kind) { clearResumeSnapshot(); return false; }
+    const opts = { ...(snapshot.opts || {}), kind };
+    if (kind === 'extra') {
+      const plan = store.getExtraPlan(opts.planId);
+      if (!plan || plan.deletedAt || plan.doneAt) { clearResumeSnapshot(); return false; }
+    }
+    const validQueue = snapshot.queue.filter((id) => {
+      const card = store.getCard(id);
+      return !!card && !store.isCardSuspended(card) && !store.isDeckPaused(card.deckId);
+    });
+    if (!validQueue.length) { clearResumeSnapshot(); return false; }
+    this._resetRuntime();
+    const derived = store.getDerived();
+    this.active = true;
+    this.kind = kind;
+    this.opts = opts;
+    this.includeAll = !!opts.includeAll;
+    this.scopeDeckId = opts.scopeDeckId || null;
+    this.baseDeckIds = kind === 'decks' ? [...new Set(opts.deckIds || [])] : [];
+    this.morningSubjects = kind === 'morning' && Array.isArray(opts.morningSubjects)
+      ? opts.morningSubjects.filter((id) => derived.decks.has(id))
+      : [];
+    this.planId = kind === 'extra' ? opts.planId : null;
+    this.shuffle = opts.shuffle === true;
+    this.queue = validQueue;
+    this.initialCount = Math.max(validQueue.length, Number(snapshot.initialCount) || validQueue.length);
+    this.title = snapshot.title || 'Review';
+    this.subtitle = snapshot.subtitle || '';
+    const s = snapshot.stats || {};
+    const r = s.ratings || {};
+    this.stats = {
+      ratings: {
+        red: Math.max(0, Number(r.red) || 0),
+        orange: Math.max(0, Number(r.orange) || 0),
+        yellow: Math.max(0, Number(r.yellow) || 0),
+        green: Math.max(0, Number(r.green) || 0),
+      },
+      totalRatings: Math.max(0, Number(s.totalRatings) || 0),
+      startedAt: Number(s.startedAt) || Date.now(),
+      endedAt: 0,
+    };
+    this.planInfo = {
+      ids: validQueue.slice(),
+      total: this.initialCount,
+      dueCount: 0,
+      newCount: 0,
+      futureCount: 0,
+      availableCount: validQueue.length,
+      nextDue: null,
+      pushedCount: 0,
+    };
+    this._returnTab = this.app.ui.tab || 'home';
+    this.currentId = null;
+    this.flipped = false;
+    this.busy = false;
+    this.drag = null;
+    this.backScrollable = false;
+    this.suppressClickUntil = 0;
+    this.lastAction = null;
+    this.earlyFinish = false;
+    this.mode = 'cards';
+    document.body.classList.add('session-active');
+    document.documentElement.classList.add('session-active');
+    this.root.className = `session session--${kind}`;
+    this.root.dataset.kind = kind;
+    this.app.setChromeColor(kind === 'evening' ? '#090B1A' : kind === 'morning' ? '#FFF8EC' : null);
+    this._renderShell();
+    this.renderCurrent({ animateIn: true });
+    this._startTimeLimit();
+    return true;
+  }
+
+  /* ---------------------------- persistence/limit -------------------------- */
+
+  _saveResume() {
+    if (!this.active || this.mode !== 'cards' || !this.stats) return;
+    if (!this.stats.totalRatings || !this.queue.length) { clearResumeSnapshot(); return; }
+    saveResumeSnapshot({
+      kind: this.kind,
+      opts: { ...this.opts },
+      title: this.title,
+      subtitle: this.subtitle,
+      queue: this.queue.slice(),
+      initialCount: this.initialCount,
+      stats: {
+        ratings: { ...this.stats.ratings },
+        totalRatings: this.stats.totalRatings,
+        startedAt: this.stats.startedAt,
+        endedAt: 0,
+      },
+    });
+  }
+
+  _clearTimeLimit() {
+    if (this._limitTimer) { clearTimeout(this._limitTimer); this._limitTimer = null; }
+  }
+
+  _startTimeLimit() {
+    this._clearTimeLimit();
+    const ms = sessionTimeLimitMs();
+    if (!ms || !this.active) return;
+    this._limitTimer = setTimeout(() => {
+      this._limitTimer = null;
+      if (!this.active || this.mode !== 'cards') return;
+      if (document.body.classList.contains('modal-open')) {
+        // Wait until a sheet/dialog closes, then pause the session.
+        this._limitTimer = setTimeout(() => this._pauseForTimeLimit(), 600);
+        return;
+      }
+      this._pauseForTimeLimit();
+    }, ms);
+  }
+
+  _pauseForTimeLimit() {
+    if (!this.active || this.mode !== 'cards') return;
+    if (document.body.classList.contains('modal-open')) {
+      this._limitTimer = setTimeout(() => this._pauseForTimeLimit(), 500);
+      return;
+    }
+    this._finish({ early: true });
   }
 
   /** Cards of each top-level subject stay contiguous; shuffle only within a subject. */
@@ -258,6 +397,7 @@ export class SessionController {
 
   _resetRuntime() {
     if (this._timer) { clearTimeout(this._timer); this._timer = null; }
+    if (this._limitTimer) { clearTimeout(this._limitTimer); this._limitTimer = null; }
     if (this._ro) { this._ro.disconnect(); this._ro = null; }
     if (this.drag) {
       const cardEl = this.drag.cardEl;
@@ -280,9 +420,12 @@ export class SessionController {
             <span class="session-title" id="session-title">${escapeHtml(this.title)}</span>
             <span class="session-sub" id="session-sub">${escapeHtml(this.subtitle)}</span>
           </div>
-          ${showProgress
-            ? `<button type="button" class="session-folder-btn" data-session-action="folders" aria-label="${this.kind === 'morning' ? 'Morning subjects and shuffle' : 'Folders and shuffle'}" title="${this.kind === 'morning' ? 'Morning subjects &amp; shuffle' : 'Folders &amp; shuffle'} (F)">${icon('folder', '', 18)}<span id="session-position" aria-live="off">1 / ${this.initialCount}</span></button>`
-            : '<span class="session-count"></span>'}
+          <div class="session-top__tools">
+            ${showProgress && this.lastAction && this.mode === 'cards' ? `<button type="button" class="session-undo-btn" data-session-action="undo" aria-label="Undo last rating" title="Undo last rating (Ctrl/⌘+Z)">${icon('rotateCcw', '', 18)}</button>` : ''}
+            ${showProgress
+              ? `<button type="button" class="session-folder-btn" data-session-action="folders" aria-label="${this.kind === 'morning' ? 'Morning subjects and shuffle' : 'Folders and shuffle'}" title="${this.kind === 'morning' ? 'Morning subjects &amp; shuffle' : 'Folders &amp; shuffle'} (F)">${icon('folder', '', 18)}<span id="session-position" aria-live="off">1 / ${this.initialCount}</span></button>`
+              : ''}
+          </div>
         </header>
         ${showProgress ? `
         <div class="session-progress" id="session-progress" role="progressbar" aria-label="Cards completed" aria-valuemin="0" aria-valuemax="${this.initialCount}" aria-valuenow="0">
@@ -482,6 +625,18 @@ export class SessionController {
 
     this.busy = true;
     const id = this.currentId;
+    const liveCard = store.getCard(id);
+    this.lastAction = liveCard ? {
+      cardId: id,
+      prevSrs: JSON.parse(JSON.stringify(liveCard.srs)),
+      prevQueue: this.queue.slice(),
+      prevStats: {
+        ratings: { ...this.stats.ratings },
+        totalRatings: this.stats.totalRatings,
+        startedAt: this.stats.startedAt,
+        endedAt: this.stats.endedAt,
+      },
+    } : null;
     store.recordReview(id, rating, { when: new Date(), sessionKind: this.kind });
     this.stats.ratings[rating] += 1;
     this.stats.totalRatings += 1;
@@ -489,6 +644,7 @@ export class SessionController {
     // Every card is rated once per session. Red leaves the queue immediately;
     // the store has reserved it for the target Evening session instead.
     this.queue.shift();
+    this._saveResume();
 
     const bar = this.root.querySelector('#rating-bar');
     if (bar) bar.querySelectorAll('.rate-btn').forEach((btn) => { btn.disabled = true; });
@@ -514,6 +670,29 @@ export class SessionController {
       if (!this.queue.length) this._finish();
       else this.renderCurrent({ animateIn: true });
     }, delay);
+  }
+
+  /** Undo the most recent rating of this session and return to that card (answer shown). */
+  undo() {
+    if (!this.active || this.mode !== 'cards' || this.busy || !this.lastAction) return false;
+    const action = this.lastAction;
+    this.lastAction = null;
+    if (!store.undoLastReview(action.cardId, action.prevSrs)) return false;
+    this.queue = action.prevQueue.slice();
+    this.stats = {
+      ratings: { ...action.prevStats.ratings },
+      totalRatings: action.prevStats.totalRatings,
+      startedAt: action.prevStats.startedAt,
+      endedAt: 0,
+    };
+    this.busy = false;
+    this.flipped = false;
+    this.currentId = null;
+    this.renderCurrent({ animateIn: false });
+    if (this.active && this.mode === 'cards' && this.queue[0] === action.cardId) this.flip();
+    this._saveResume();
+    announce('Last rating undone. Choose another rating.');
+    return true;
   }
 
   /* ------------------------------ gestures -------------------------------- */
@@ -638,6 +817,7 @@ export class SessionController {
   /** Morning sheet: Red retries are fixed; choose which subjects add new cards + shuffle. */
   _openMorningSheet() {
     const derived = store.getDerived();
+    const allowance = getMorningAllowance(derived.today);
     const red = store.getQueueSummary('morning', { includeAll: this.includeAll, morningSubjects: [] });
     const redRemaining = this.includeAll ? red.total : red.toReview;
     const rows = derived.rootIds
@@ -650,7 +830,13 @@ export class SessionController {
     let selected = new Set(previous);
     let draftShuffle = !!this.shuffle;
     const selectedNewCount = () => rows.reduce((sum, row) => sum + (selected.has(row.deck.id) ? row.newCount : 0), 0);
-    const total = () => redRemaining + selectedNewCount();
+    const cappedNewCount = () => (allowance.remaining === null ? selectedNewCount() : Math.min(selectedNewCount(), allowance.remaining));
+    const total = () => redRemaining + cappedNewCount();
+    const allowanceNote = allowance.paused
+      ? `<p class="morning-limit-note">${icon('info', '', 15)} New cards are paused in Settings — only Red retries will be included.</p>`
+      : allowance.limit > 0
+        ? `<p class="morning-limit-note">${icon('info', '', 15)} Daily new-card limit: ${allowance.used}/${allowance.limit} introduced today — ${allowance.remaining} left for this session.</p>`
+        : '';
 
     const renderList = () => rows.map(({ deck, newCount }) => {
       const on = selected.has(deck.id);
@@ -684,6 +870,7 @@ export class SessionController {
         ${rows.length ? `
           <p class="morning-pick-label">Add new cards from these subjects</p>
           <div class="morning-subject-list" id="morning-session-subjects" role="group" aria-label="Subjects with new cards">${renderList()}</div>` : '<div class="mini-empty" style="margin-top:12px">No new cards are left to choose from.</div>'}
+        ${allowanceNote}
         <label class="switch-row morning-shuffle-switch">
           <input type="checkbox" id="morning-sheet-shuffle"${draftShuffle ? ' checked' : ''}>
           <span class="switch" aria-hidden="true"></span>
@@ -862,8 +1049,17 @@ export class SessionController {
 
     if (kind === 'morning') {
       if (!total) {
+        const allowance = getMorningAllowance(today);
         const anyNew = store.getQueueSummary('morning').new;
-        if (anyNew > 0) {
+        if (allowance.paused) {
+          title = 'New cards are paused';
+          text = 'New cards are paused in Settings. Red retries still appear automatically in Morning; resume new cards whenever you are ready.';
+          primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="settings" data-session-primary>${icon('sliders', '', 19)} Open Settings</button>`;
+        } else if (allowance.limit > 0 && allowance.remaining === 0) {
+          title = 'Daily new-card limit reached';
+          text = `You have already introduced ${allowance.used} new ${allowance.used === 1 ? 'card' : 'cards'} today (limit ${allowance.limit}). Red retries still run; new cards return tomorrow or you can raise the limit in Settings.`;
+          primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="settings" data-session-primary>${icon('sliders', '', 19)} Open Settings</button>`;
+        } else if (anyNew > 0) {
           title = 'Choose subjects for this morning';
           text = 'No Red retries are due and no subject is selected for new cards. Pick one or more subjects to add their new cards to Morning.';
           primary = `<button type="button" class="btn btn-primary btn-lg" data-session-action="choose-morning" data-session-primary>${icon('sun', '', 19)} Choose subjects</button>`;
@@ -936,8 +1132,13 @@ export class SessionController {
 
   /* -------------------------------- finish --------------------------------- */
 
-  _finish() {
-    if (this.kind === 'extra' && this.planId && this.initialCount > 0) store.completeExtraPlan(this.planId);
+  _finish({ early = false } = {}) {
+    this._clearTimeLimit();
+    if (!early && this.kind === 'extra' && this.planId && this.initialCount > 0) store.completeExtraPlan(this.planId);
+    if (early) this._saveResume();
+    else clearResumeSnapshot();
+    this.earlyFinish = early;
+    this.lastAction = null;
     this.mode = 'finish';
     this.busy = false;
     this.flipped = false;
@@ -947,11 +1148,50 @@ export class SessionController {
     const total = this.initialCount;
     const { ratings, totalRatings, startedAt, endedAt } = this.stats;
     const duration = formatDuration(endedAt - startedAt);
+    const exitLabel = this._returnTab === 'home' ? 'Back to home' : this._returnTab === 'decks' ? 'Back to decks' : this._returnTab === 'plan' ? 'Back to plan' : this._returnTab === 'calendar' ? 'Back to calendar' : this._returnTab === 'cards' ? 'Back to cards' : 'Done';
+
+    if (early) {
+      const remaining = this.queue.length;
+      const savedResume = totalRatings > 0 && remaining > 0;
+      const earlyText = savedResume
+        ? `You completed ${totalRatings} of ${total} ${total === 1 ? 'card' : 'cards'}. ${remaining} remaining ${remaining === 1 ? 'card is' : 'cards are'} saved — resume from Home whenever you are ready.`
+        : `Time is up before any ratings. You can start the session again whenever you like.`;
+      this.root.innerHTML = `
+        <div class="session-inner session-inner--special">
+          <header class="session-top session-top--special">
+            <span class="session-close-spacer" aria-hidden="true"></span>
+            <div class="session-heading">
+              <span class="session-title">${escapeHtml(this.title)}</span>
+              <span class="session-sub">Time limit reached</span>
+            </div>
+            <span class="session-count"></span>
+          </header>
+          <div class="session-special session-finish" role="main">
+            <div class="session-finish__burst" aria-hidden="true">${icon('clock', '', 44)}</div>
+            <p class="session-special__kicker">${escapeHtml(this.title)} paused</p>
+            <h2 class="session-special__title">Time’s up for now.</h2>
+            <p class="session-special__text">${escapeHtml(earlyText)}</p>
+            <div class="finish-stats" aria-label="Session summary">
+              <div class="finish-stat"><strong>${totalRatings}</strong><span>${totalRatings === 1 ? 'Rating' : 'Ratings'}</span></div>
+              <div class="finish-stat"><strong>${remaining}</strong><span>Left</span></div>
+              <div class="finish-stat"><strong>${ratings.red}</strong><span>Red</span></div>
+              <div class="finish-stat"><strong>${escapeHtml(duration)}</strong><span>Time</span></div>
+            </div>
+            <div class="session-special__actions">
+              <button type="button" class="btn btn-primary btn-lg" data-session-action="exit" data-session-primary>${icon('check', '', 19)} ${escapeHtml(exitLabel)}</button>
+            </div>
+          </div>
+        </div>`;
+      announce('Time limit reached. Session paused and saved for later.');
+      this._focusSpecial();
+      return;
+    }
 
     const otherQueue = this.kind === 'morning' ? 'evening' : this.kind === 'evening' ? 'morning' : null;
+    const morningOpts = morningQueryOptions(store.getDerived().today);
     let otherButton = '';
     if (otherQueue === 'morning') {
-      const other = store.getQueueSummary('morning');
+      const other = store.getQueueSummary('morning', morningOpts);
       if (other.new > 0) {
         otherButton = `<button type="button" class="btn btn-secondary btn-lg" data-session-action="choose-morning">${icon('sun', '', 19)} Morning · choose subjects (${other.new} new)</button>`;
       } else if (other.toReview > 0) {
@@ -967,7 +1207,7 @@ export class SessionController {
     // reopen the Morning chooser instead of silently adding them.
     let moreFolders = '';
     if (this.kind === 'morning') {
-      const morningLeft = store.getQueueSummary('morning');
+      const morningLeft = store.getQueueSummary('morning', morningOpts);
       if (morningLeft.new > 0) {
         moreFolders = `<button type="button" class="btn btn-secondary btn-lg" data-session-action="choose-morning">${icon('sun', '', 19)} More subjects · ${pluralize(morningLeft.new, 'new card')}</button>`;
       }
@@ -977,7 +1217,6 @@ export class SessionController {
         moreFolders = `<button type="button" class="btn btn-secondary btn-lg" data-session-action="study-more">${icon('folder', '', 19)} Other folders · ${pluralize(remaining.length, 'card')}</button>`;
       }
     }
-    const exitLabel = this._returnTab === 'home' ? 'Back to home' : this._returnTab === 'decks' ? 'Back to decks' : this._returnTab === 'plan' ? 'Back to plan' : this._returnTab === 'calendar' ? 'Back to calendar' : 'Done';
 
     this.root.innerHTML = `
       <div class="session-inner session-inner--special">
@@ -1024,6 +1263,8 @@ export class SessionController {
         return;
       }
       if (action === 'folders') { this.openFolders(); return; }
+      if (action === 'undo') { this.undo(); return; }
+      if (action === 'settings') { this.exit({ tab: 'settings' }); return; }
       if (action === 'study-ahead') {
         this.app.startSession({ ...this.opts, includeAll: true });
         return;
@@ -1065,6 +1306,11 @@ export class SessionController {
     if (!this.active) return;
     // A modal above the session (Folders & shuffle, confirm, etc.) owns the keyboard.
     if (document.body.classList.contains('modal-open')) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z' && this.mode === 'cards' && this.lastAction && !this.busy) {
+      event.preventDefault();
+      this.undo();
+      return;
+    }
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target;
     const typing = target && target.closest && target.closest('input, textarea, select, [contenteditable="true"]');

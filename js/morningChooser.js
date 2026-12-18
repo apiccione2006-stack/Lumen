@@ -10,16 +10,19 @@ import * as store from './store.js';
 import { icon } from './icons.js';
 import { openModal } from './ui.js';
 import { loadSessionPrefs, saveSessionPrefs } from './sessionPrefs.js';
+import { getMorningAllowance } from './studyLimits.js';
 import { escapeHtml, pluralize } from './utils.js';
 
 /**
- * Open the chooser. If there are no new cards at all, there is nothing to
- * choose, so the Morning Session starts directly with its Red retries.
+ * Open the chooser. If there are no new cards at all (or new cards are paused
+ * / today's limit is already reached), start directly with the Morning queue
+ * (Red retries only; empty state explains the limit).
  */
 export function openMorningChooser(app) {
   const derived = store.getDerived();
   const summary = store.getQueueSummary('morning'); // potential: all new + Red
-  if (!summary.new) {
+  const allowance = getMorningAllowance(derived.today);
+  if (!summary.new || allowance.remaining === 0) {
     app.startSession({ kind: 'morning', queue: 'morning', morningSubjects: [] });
     return null;
   }
@@ -43,7 +46,11 @@ export function openMorningChooser(app) {
   const redFuture = red.future || 0;
 
   const selectedNewCount = () => withNew.reduce((sum, row) => sum + (selected.has(row.deck.id) ? row.newCount : 0), 0);
-  const totalToStart = () => redDue + selectedNewCount();
+  const allowedNewCount = () => (allowance.remaining === null ? selectedNewCount() : Math.min(selectedNewCount(), allowance.remaining));
+  const totalToStart = () => redDue + allowedNewCount();
+  const limitNote = allowance.limit > 0
+    ? `<p class="morning-limit-note">${icon('info', '', 15)} <span>Daily new-card limit: ${allowance.used}/${allowance.limit} introduced today — only <b>${allowance.remaining}</b> more new ${allowance.remaining === 1 ? 'card' : 'cards'} can be added in this session. Red retries are not limited.</span></p>`
+    : '';
 
   const renderRed = () => `
     <div class="morning-fixed">
@@ -82,6 +89,7 @@ export function openMorningChooser(app) {
       ${withNew.length ? `
         <p class="morning-pick-label">Add new cards from these subjects</p>
         <div class="morning-subject-list" id="morning-subject-list" role="group" aria-label="Subjects with new cards">${renderList()}</div>` : ''}
+      ${limitNote}
       <label class="switch-row morning-shuffle-switch">
         <input type="checkbox" id="morning-shuffle-toggle"${draftShuffle ? ' checked' : ''}>
         <span class="switch" aria-hidden="true"></span>

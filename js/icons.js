@@ -47,6 +47,10 @@ const P = {
   cloud: '<path d="M17.5 19H7a5 5 0 0 1-.8-9.94 7 7 0 0 1 13.4 1.9A4 4 0 0 1 17.5 19z"/>',
   cloudUpload: '<path d="M17.5 16.5H7a4.5 4.5 0 0 1-.7-8.95 6.5 6.5 0 0 1 12.45 1.7 3.7 3.7 0 0 1 1.4 7.1"/><path d="M12 20v-7M9 15.5l3-3 3 3"/>',
   shuffle: '<path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"/><path d="m18 2 4 4-4 4"/><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/><path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/><path d="m18 14 4 4-4 4"/>',
+  barChart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  pause: '<rect x="6" y="4" width="4" height="16" rx="1.2"/><rect x="14" y="4" width="4" height="16" rx="1.2"/>',
+  bell: '<path d="M18 8.5a6 6 0 0 0-12 0c0 7-3 7.5-3 9.5h18c0-2-3-2.5-3-9.5z"/><path d="M9.8 21h4.4"/>',
+  externalLink: '<path d="M14 3h7v7M21 3l-9 9"/><path d="M10 6H5.5A2.5 2.5 0 0 0 3 8.5v10A2.5 2.5 0 0 0 5.5 21h10a2.5 2.5 0 0 0 2.5-2.5V14"/>',
 };
 
 /** Return an inline SVG icon. Icons inherit currentColor. */

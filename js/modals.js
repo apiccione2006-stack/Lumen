@@ -8,11 +8,22 @@
 
 import * as store from './store.js';
 import { parseSource, parseScheduleInput, createSampleSource } from './parser.js';
+import { parseDelimitedCards } from './importers.js';
+import { assetKind, saveAssetFiles } from './assets.js';
 import { openModal, toast } from './ui.js';
 import { icon } from './icons.js';
-import { escapeHtml, pluralize } from './utils.js';
+import { escapeHtml, formatBytes, pluralize } from './utils.js';
 
 const CARD_FILE_RE = /\.(md|markdown|txt)$/i;
+const DELIMITED_FILE_RE = /\.(csv|tsv)$/i;
+
+function looksLikeDelimitedText(text) {
+  const src = String(text || '');
+  if (/^#separator:/im.test(src)) return true;
+  const lines = src.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 5);
+  if (!lines.length) return false;
+  return lines.filter((line) => line.split('\t').length >= 2).length >= Math.ceil(lines.length / 2);
+}
 
 function afterImport(app, { navigateOnHome = true } = {}) {
   if (app.ui.tab === 'home' && navigateOnHome) app.navigate('decks');
@@ -37,6 +48,7 @@ export function openImportModal(app) {
     parsing: false,
     fileSources: [],
     fileReports: [],
+    attachments: [],
     useEmbedded: true,
     pasteText: '',
     pasteDeck: '',
@@ -44,7 +56,7 @@ export function openImportModal(app) {
 
   const handle = openModal({
     title: 'Import flashcards',
-    subtitle: 'From Obsidian Markdown · stored only on this device',
+    subtitle: 'Obsidian Markdown, CSV/TSV/Anki text and images/audio · stored only on this device',
     size: 'lg',
     className: 'modal--import',
     content: '',
@@ -67,7 +79,9 @@ export function openImportModal(app) {
     const decks = new Set(state.fileSources.map((s) => s.deckId)).size;
     const parsedFiles = state.fileReports.filter((r) => !r.skipped).length;
     const skippedFiles = state.fileReports.filter((r) => r.skipped).length;
-    return { cards, decks, parsedFiles, skippedFiles };
+    const attachments = state.attachments.length;
+    const attachmentBytes = state.attachments.reduce((n, a) => n + (Number(a.file?.size) || 0), 0);
+    return { cards, decks, parsedFiles, skippedFiles, attachments, attachmentBytes };
   }
 
   function renderHintGrid() {
@@ -101,8 +115,18 @@ export function openImportModal(app) {
   }
 
   function renderFilesPanel() {
-    const { cards, decks, parsedFiles, skippedFiles } = fileStats();
+    const { cards, decks, parsedFiles, skippedFiles, attachments, attachmentBytes } = fileStats();
     const hasReports = state.fileReports.length > 0;
+    const hasSelection = hasReports || attachments > 0;
+
+    const attachmentsHtml = attachments ? `
+      <div class="import-attachments-note">
+        <span class="import-summary__icon">${icon('image', '', 19)}</span>
+        <div>
+          <strong>${pluralize(attachments, 'attachment')} ready · ${formatBytes(attachmentBytes)}</strong>
+          <span>Images/audio will be stored offline on this device (not in the text sync file) and can be embedded with <code>![[file.png]]</code>.</span>
+        </div>
+      </div>` : '';
 
     const listHtml = hasReports ? `
       <div class="import-summary">
@@ -129,25 +153,26 @@ export function openImportModal(app) {
 
     return `
       <div class="dropzone-wrap">
-        <button type="button" class="dropzone${hasReports ? ' dropzone--compact' : ''}" data-import-browse>
-          <span class="dropzone__icon">${icon('upload', '', hasReports ? 22 : 28)}</span>
+        <button type="button" class="dropzone${hasSelection ? ' dropzone--compact' : ''}" data-import-browse>
+          <span class="dropzone__icon">${icon('upload', '', hasSelection ? 22 : 28)}</span>
           <span class="dropzone__copy">
-            <strong>${hasReports ? 'Choose a different set of files' : 'Drop your .md notes here'}</strong>
-            <span>${hasReports ? 'Tap to browse — this replaces the current selection' : 'or tap to browse. You can pick as many notes as you like.'}</span>
+            <strong>${hasSelection ? 'Choose a different set of files' : 'Drop your .md notes, Anki/CSV or images here'}</strong>
+            <span>${hasSelection ? 'Tap to browse — this replaces the current selection' : 'or tap to browse. Notes, CSV/TSV text files, images and audio can be selected together.'}</span>
           </span>
         </button>
         <div class="dropzone-actions">
           <button type="button" class="btn btn-secondary btn-sm" data-import-browse>${icon('fileText', '', 17)} Choose files</button>
-          <button type="button" class="btn btn-quiet btn-sm" data-import-folder>${icon('folder', '', 17)} Choose a folder</button>
-          <span class="dropzone-note">.md · .markdown · .txt</span>
+          <button type="button" class="btn btn-quiet btn-sm" data-import-folder>${icon('folder', '', 17)} Choose folder</button>
+          <span class="dropzone-note">.md · .csv/.tsv · images · audio</span>
         </div>
-        <input type="file" id="import-file-input" class="visually-hidden" accept=".md,.markdown,.txt,text/markdown,text/plain" multiple tabindex="-1">
+        <input type="file" id="import-file-input" class="visually-hidden" accept=".md,.markdown,.txt,.csv,.tsv,text/markdown,text/plain,text/csv,image/*,audio/*" multiple tabindex="-1">
         <input type="file" id="import-folder-input" class="visually-hidden" webkitdirectory multiple tabindex="-1">
       </div>
-      ${state.parsing ? `<div class="import-loading"><span class="spinner" aria-hidden="true"></span><span>Reading your notes…</span></div>` : ''}
+      ${state.parsing ? `<div class="import-loading"><span class="spinner" aria-hidden="true"></span><span>Reading your notes and attachments…</span></div>` : ''}
+      ${attachmentsHtml}
       ${listHtml}
-      ${!hasReports ? renderHintGrid() : ''}
-      <p class="modal-note">A note’s deck comes from its <code>#flashcards/…</code> tag. Notes without a tag use their folder and file name.</p>`;
+      ${!hasSelection ? renderHintGrid() : ''}
+      <p class="modal-note">A note’s deck comes from its <code>#flashcards/…</code> tag. Notes without a tag use their folder and file name. CSV/TSV columns: <code>Front, Back, optional Folder</code> (Anki HTML is cleaned). Cloze cards use <code>==answer==</code>.</p>`;
   }
 
   function renderPastePreviewHtml(source) {
@@ -199,9 +224,12 @@ Photosynthesis :: Plants convert light energy into chemical energy.`;
     const submit = handle.footer.querySelector('[data-import-submit]');
     if (!submit) return;
     if (state.tab === 'files') {
-      const { cards } = fileStats();
-      submit.disabled = state.parsing || cards === 0;
-      submit.innerHTML = state.parsing ? '<span class="spinner spinner--sm" aria-hidden="true"></span> Reading…' : cards ? `Import ${pluralize(cards, 'card')}` : 'Import cards';
+      const { cards, attachments } = fileStats();
+      submit.disabled = state.parsing || (cards === 0 && attachments === 0);
+      if (state.parsing) submit.innerHTML = '<span class="spinner spinner--sm" aria-hidden="true"></span> Reading…';
+      else if (cards && attachments) submit.textContent = `Import ${pluralize(cards, 'card')} + ${pluralize(attachments, 'attachment')}`;
+      else if (attachments) submit.textContent = `Store ${pluralize(attachments, 'attachment')}`;
+      else submit.textContent = cards ? `Import ${pluralize(cards, 'card')}` : 'Import cards';
     } else {
       const source = currentPasteSource();
       const count = source ? source.cards.length : 0;
@@ -225,36 +253,64 @@ Photosynthesis :: Plants convert light energy into chemical energy.`;
   /* ------------------------------ file reading ----------------------------- */
 
   async function handleFiles(fileList) {
-    const picked = [...fileList].filter((file) => CARD_FILE_RE.test(file.name));
+    const all = [...fileList];
+    const picked = all.filter((file) => CARD_FILE_RE.test(file.name) || DELIMITED_FILE_RE.test(file.name) || assetKind(file.type || file.name));
     if (!picked.length) {
-      toast('Choose Obsidian notes ending in .md, .markdown, or .txt.', { tone: 'error' });
+      toast('Choose Obsidian notes (.md/.txt), CSV/TSV/Anki text files, or image/audio attachments.', { tone: 'error' });
       return;
     }
     state.parsing = true;
     state.fileReports = [];
-    // Keep showing the previous ready list dimmed? Simpler: clear and show loading.
     state.fileSources = [];
+    state.attachments = [];
     renderBody();
     updateFooter();
 
     const reports = [];
     const byId = new Map();
+    const attachments = [];
     for (const file of picked) {
+      const relativePath = file.webkitRelativePath || file.name;
+      if (assetKind(file.type || file.name)) {
+        attachments.push({ file, path: relativePath });
+        continue;
+      }
       try {
         const text = await file.text();
-        const relativePath = file.webkitRelativePath || '';
-        const source = parseSource({ text, fileName: file.name, relativePath, kind: 'file' });
-        if (source.cards.length) {
-          byId.set(source.id, source);
-          reports.push({
-            name: file.name,
-            path: source.labels.join(' / '),
-            count: source.cards.length,
-            skipped: false,
-            error: false,
-          });
+        const treatAsDelimited = DELIMITED_FILE_RE.test(file.name) || (file.name.toLowerCase().endsWith('.txt') && looksLikeDelimitedText(text));
+        if (treatAsDelimited) {
+          const fallback = file.name.replace(/\.[^.]+$/, '') || 'Imported';
+          const parsed = parseDelimitedCards(text, { fileName: file.name, kind: 'file', fallbackDeck: fallback });
+          if (parsed.sources.length) {
+            for (const source of parsed.sources) {
+              source.path = relativePath;
+              byId.set(source.id, source);
+            }
+            reports.push({
+              name: file.name,
+              path: parsed.sources.map((s) => s.labels.join(' / ')).join(' · '),
+              count: parsed.rows,
+              skipped: false,
+              error: false,
+            });
+          } else {
+            reports.push({ name: file.name, skipped: true, error: false, count: 0 });
+          }
         } else {
-          reports.push({ name: file.name, skipped: true, error: false, count: 0 });
+          const source = parseSource({ text, fileName: file.name, relativePath: file.webkitRelativePath || '', kind: 'file' });
+          source.path = relativePath;
+          if (source.cards.length) {
+            byId.set(source.id, source);
+            reports.push({
+              name: file.name,
+              path: source.labels.join(' / '),
+              count: source.cards.length,
+              skipped: false,
+              error: false,
+            });
+          } else {
+            reports.push({ name: file.name, skipped: true, error: false, count: 0 });
+          }
         }
       } catch (err) {
         reports.push({ name: file.name, skipped: true, error: true, count: 0 });
@@ -263,6 +319,7 @@ Photosynthesis :: Plants convert light energy into chemical energy.`;
 
     state.fileSources = [...byId.values()];
     state.fileReports = reports;
+    state.attachments = attachments;
     state.parsing = false;
     if (state.tab === 'files') renderBody();
     updateFooter();
@@ -287,6 +344,7 @@ Photosynthesis :: Plants convert light energy into chemical energy.`;
     if (event.target.closest('[data-import-clear-files]')) {
       state.fileSources = [];
       state.fileReports = [];
+      state.attachments = [];
       renderBody();
       updateFooter();
     }
@@ -343,13 +401,14 @@ Photosynthesis :: Plants convert light energy into chemical energy.`;
 
   /* --------------------------------- footer -------------------------------- */
 
-  handle.footer.addEventListener('click', (event) => {
+  handle.footer.addEventListener('click', async (event) => {
     if (event.target.closest('[data-import-cancel]')) {
       handle.close('cancel');
       return;
     }
     const submit = event.target.closest('[data-import-submit]');
     if (!submit || submit.disabled) return;
+    submit.disabled = true;
 
     let sources = [];
     if (state.tab === 'files') {
@@ -358,18 +417,32 @@ Photosynthesis :: Plants convert light energy into chemical energy.`;
       const source = currentPasteSource();
       if (source && source.cards.length) sources = [source];
     }
-    if (!sources.length) return;
+    const attachments = state.tab === 'files' ? state.attachments : [];
+    if (!sources.length && !attachments.length) return;
 
-    const result = store.importSources(sources, { useEmbeddedSchedule: state.useEmbedded });
-    if (!result.cards) {
-      toast('Nothing could be imported from that selection.', { tone: 'error' });
-      return;
+    const parts = [];
+    if (attachments.length) {
+      const assetRes = await saveAssetFiles(attachments);
+      if (assetRes.saved) parts.push(`${pluralize(assetRes.saved, 'attachment')} stored offline`);
+      if (!assetRes.saved && !sources.length) {
+        toast(assetRes.error || 'Could not store those attachments.', { tone: 'error' });
+        return;
+      }
     }
-    const parts = [`Imported ${pluralize(result.cards, 'card')} into ${pluralize(result.deckCount, 'deck')}`];
-    if (result.kept) parts.push(`${result.kept} kept their progress`);
-    if (result.seeded) parts.push(`${result.seeded} used their Obsidian schedule`);
+    if (sources.length) {
+      const result = store.importSources(sources, { useEmbeddedSchedule: state.useEmbedded });
+      if (result.cards) {
+        let cardPart = `Imported ${pluralize(result.cards, 'card')} into ${pluralize(result.deckCount, 'deck')}`;
+        if (result.kept) cardPart += ` · ${result.kept} kept their progress`;
+        if (result.seeded) cardPart += ` · ${result.seeded} used their Obsidian schedule`;
+        parts.unshift(cardPart);
+      } else if (!parts.length) {
+        toast('Nothing could be imported from that selection.', { tone: 'error' });
+        return;
+      }
+    }
     handle.close('imported');
-    toast(`${parts.join(' · ')}.`, { tone: 'success', duration: 3600 });
+    toast(`${parts.join(' · ')}.`, { tone: 'success', duration: 3800 });
     afterImport(app);
   });
 

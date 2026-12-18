@@ -25,9 +25,11 @@
  */
 
 import { EXTRA_PLAN_MODES } from './extraPlans.js';
+import { EXAM_INTENSITIES } from './examModel.js';
 
 const MAX_REVIEW_LOG = 5000;
 const MAX_EXTRA_PLANS = 500;
+const MAX_EXAM_PLANS = 100;
 
 function num(value) {
   const n = Number(value);
@@ -69,6 +71,7 @@ function mergeExtraPlans(l, r) {
         date: p.date,
         mode: p.mode,
         deckId: typeof p.deckId === 'string' && p.deckId.trim() ? p.deckId.trim() : null,
+        examId: typeof p.examId === 'string' && p.examId.trim() ? p.examId.trim() : null,
         createdAt,
         updatedAt: Math.max(createdAt, num(p.updatedAt)),
         doneAt: num(p.doneAt) || null,
@@ -88,6 +91,41 @@ function mergeExtraPlans(l, r) {
   return [...byId.values()]
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt || a.id.localeCompare(b.id))
     .slice(-MAX_EXTRA_PLANS);
+}
+
+function mergeExamPlans(l, r) {
+  const byId = new Map();
+  const add = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const p of list) {
+      if (!p || typeof p !== 'object' || typeof p.id !== 'string' || !p.id) continue;
+      if (typeof p.examDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(p.examDate)) continue;
+      if (!EXAM_INTENSITIES.includes(p.intensity)) continue;
+      const createdAt = num(p.createdAt);
+      const rec = {
+        id: p.id,
+        title: typeof p.title === 'string' && p.title.trim() ? p.title.trim().slice(0, 120) : 'Exam',
+        examDate: p.examDate,
+        deckId: typeof p.deckId === 'string' && p.deckId.trim() ? p.deckId.trim() : null,
+        intensity: p.intensity,
+        createdAt,
+        updatedAt: Math.max(createdAt, num(p.updatedAt)),
+        deletedAt: num(p.deletedAt),
+      };
+      const prev = byId.get(rec.id);
+      if (!prev
+        || rec.updatedAt > prev.updatedAt
+        || (rec.updatedAt === prev.updatedAt && rec.deletedAt > prev.deletedAt)
+        || (rec.updatedAt === prev.updatedAt && rec.deletedAt === prev.deletedAt && stableStringify(rec) > stableStringify(prev))) {
+        byId.set(rec.id, rec);
+      }
+    }
+  };
+  add(l.examPlans);
+  add(r.examPlans);
+  return [...byId.values()]
+    .sort((a, b) => a.examDate.localeCompare(b.examDate) || a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+    .slice(-MAX_EXAM_PLANS);
 }
 
 function maxTombstones(local, remote) {
@@ -244,7 +282,9 @@ export function mergeStates(local, remote) {
       if (!entry || !entry.c) continue;
       const t = Number(entry.t) || 0;
       if (t <= resetCutoff) continue;
-      logs.set(`${t}|${entry.c}|${entry.r}`, { d: entry.d, t, r: entry.r, c: entry.c });
+      const key = `${t}|${entry.c}|${entry.r}`;
+      const prev = logs.get(key);
+      logs.set(key, { d: entry.d, t, r: entry.r, c: entry.c, n: prev?.n || entry.n ? 1 : 0 });
     }
   };
   addLogs(l.reviewLog);
@@ -263,6 +303,7 @@ export function mergeStates(local, remote) {
     schedule,
     reviewLog,
     extraPlans: mergeExtraPlans(l, r),
+    examPlans: mergeExamPlans(l, r),
     updatedAt: Math.max(num(l.updatedAt), num(r.updatedAt)),
     meta,
     tombstones,

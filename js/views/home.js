@@ -5,9 +5,24 @@
 import * as store from '../store.js';
 import { icon, brandMark } from '../icons.js';
 import { renderExtraPlanRow } from '../extraPlanUi.js';
+import { getMorningAllowance } from '../studyLimits.js';
+import { loadResumeSnapshot, clearResumeSnapshot } from '../sessionResume.js';
 import { escapeHtml, formatLongDate, greetingForHour, hashString, pluralize } from '../utils.js';
 
-function quickCard({ queue, summary, totalCards }) {
+function resumeInfo() {
+  const snap = loadResumeSnapshot();
+  if (!snap) return null;
+  if (!snap.stats || !(Number(snap.stats.totalRatings) > 0)) { clearResumeSnapshot(); return null; }
+  const queue = (snap.queue || []).filter((id) => !!store.getCard(id));
+  if (!queue.length) { clearResumeSnapshot(); return null; }
+  if (snap.kind === 'extra') {
+    const plan = store.getExtraPlan(snap.opts?.planId);
+    if (!plan || plan.deletedAt || plan.doneAt) { clearResumeSnapshot(); return null; }
+  }
+  return { title: snap.title || 'Study session', ratings: Number(snap.stats.totalRatings) || 0, remaining: queue.length };
+}
+
+function quickCard({ queue, summary, totalCards, allowance = null, potentialNew = summary.new }) {
   const isMorning = queue === 'morning';
   let number = summary.toReview;
   let unit;
@@ -19,20 +34,35 @@ function quickCard({ queue, summary, totalCards }) {
     const red = summary.due;
     const fresh = summary.new;
     const later = summary.future || 0;
+    const redUnit = red === 1 ? 'Red card to retry' : 'Red cards to retry';
     if (!totalCards) {
       number = 0;
       unit = 'cards to learn or retry';
       detail = 'New cards & Red retries';
+    } else if (allowance?.paused) {
+      number = red;
+      unit = red > 0 ? redUnit : 'new cards paused';
+      detail = red > 0
+        ? `Always included · new cards paused in Settings`
+        : 'New cards are paused · resume them in Settings';
+    } else if (allowance && allowance.limit > 0 && allowance.remaining === 0 && potentialNew > 0) {
+      number = red;
+      unit = red > 0 ? redUnit : 'daily limit reached';
+      detail = red > 0
+        ? `Always included · daily new limit reached (${allowance.used}/${allowance.limit})`
+        : `Daily new limit reached (${allowance.used}/${allowance.limit}) · new cards return tomorrow`;
     } else if (red > 0) {
       number = red;
-      unit = red === 1 ? 'Red card to retry' : 'Red cards to retry';
+      unit = redUnit;
       detail = fresh > 0
         ? `Always included · choose subjects for ${pluralize(fresh, 'new card')}`
         : `Always included${later > 0 ? ` · ${pluralize(later, 'more retry')} later` : ' · no new cards waiting'}`;
     } else if (fresh > 0) {
       number = fresh;
       unit = fresh === 1 ? 'new card available' : 'new cards available';
-      detail = 'Choose the subjects you want to add';
+      detail = allowance && allowance.limit > 0
+        ? `Choose subjects · ${allowance.remaining} left today (limit ${allowance.limit}/day)`
+        : 'Choose the subjects you want to add';
     } else {
       number = 0;
       unit = 'no Red retries due';
@@ -120,7 +150,9 @@ export function renderHome() {
   const state = store.getState();
   const derived = store.getDerived();
   const stats = store.getTodayStats();
-  const morning = store.getQueueSummary('morning');
+  const allowance = getMorningAllowance(derived.today);
+  const morningPotential = store.getQueueSummary('morning');
+  const morning = allowance.remaining === null ? morningPotential : store.getQueueSummary('morning', { newCardLimit: allowance.remaining });
   const evening = store.getQueueSummary('evening');
   const resolvedTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
   const totalCards = state.cards.length;
@@ -128,6 +160,7 @@ export function renderHome() {
   const pending = morning.toReview + evening.toReview;
   const todayPlans = store.getExtraPlansOn(derived.today);
   const pendingExtras = todayPlans.filter((plan) => !plan.doneAt).length;
+  const resume = totalCards ? resumeInfo() : null;
 
   let subline;
   if (!totalCards) subline = 'Turn your Obsidian notes into quick daily reviews.';
@@ -139,6 +172,19 @@ export function renderHome() {
   const streakPill = stats.streak > 0
     ? `<span class="streak-pill">${icon('flame', '', 14)} ${stats.streak}-day streak</span>`
     : '';
+
+  const resumeCard = resume ? `
+    <section class="resume-banner panel" aria-labelledby="resume-title">
+      <span class="resume-banner__icon" aria-hidden="true">${icon('rotateCcw', '', 21)}</span>
+      <div class="resume-banner__copy">
+        <strong id="resume-title">Resume ${escapeHtml(resume.title)}</strong>
+        <p>${pluralize(resume.ratings, 'rating')} done · ${pluralize(resume.remaining, 'card')} left in this unfinished session.</p>
+      </div>
+      <div class="resume-banner__actions">
+        <button type="button" class="btn btn-primary btn-sm" data-action="resume-session">${icon('play', '', 15)} Resume</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="discard-resume">Discard</button>
+      </div>
+    </section>` : '';
 
   const extrasToday = totalCards && todayPlans.length ? `
     <section class="home-extras panel" aria-labelledby="home-extras-title">
@@ -197,8 +243,10 @@ export function renderHome() {
         </div>
       </header>
 
+      ${resumeCard}
+
       <section class="quick-grid" aria-label="Quick launch study sessions">
-        ${quickCard({ queue: 'morning', summary: morning, totalCards })}
+        ${quickCard({ queue: 'morning', summary: morning, totalCards, allowance, potentialNew: morningPotential.new })}
         ${quickCard({ queue: 'evening', summary: evening, totalCards })}
       </section>
 
