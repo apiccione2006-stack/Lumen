@@ -10,6 +10,7 @@ import { loadSessionPrefs, saveSessionPrefs } from '../sessionPrefs.js';
 import { loadReminderPrefs, saveReminderPrefs, reminderPermission } from '../reminders.js';
 import { loadObsidianVault, saveObsidianVault } from '../obsidian.js';
 import { assetsSummary, listAssets, saveAssetFiles } from '../assets.js';
+import { DIFFICULTY_ORDER, difficultyPreset, matchDifficulty } from '../tuningPresets.js';
 
 const SOURCE_ICONS = { file: 'fileText', paste: 'clipboard', sample: 'sparkles' };
 
@@ -74,35 +75,21 @@ function collectVisibleTuningDecks(derived, expanded) {
   return out;
 }
 
-function tuningSelect({ field, deck, ownValue, options, formatValue }) {
-  const list = options.map(([value, label]) => ({ value: String(value), label }));
-  if (ownValue !== undefined && !list.some((o) => Number(o.value) === Number(ownValue))) {
-    list.push({ value: String(ownValue), label: `${formatValue(ownValue)} · custom` });
-  }
-  list.sort((a, b) => Number(a.value) - Number(b.value));
-  const label = field === 'easeMultiplier' ? 'Ease multiplier' : 'Max interval';
-  const firstLabel = deck.parentId ? 'Inherit' : 'Default';
-  const isOwn = ownValue !== undefined;
-  return `
-    <select class="tune-select" data-tuning-field="${field}" data-deck="${escapeHtml(deck.id)}" aria-label="${label} for ${escapeHtml(deck.name)}">
-      <option value=""${isOwn ? '' : ' selected'}>${firstLabel}</option>
-      ${list.map((o) => `<option value="${o.value}"${isOwn && Number(o.value) === Number(ownValue) ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
-    </select>`;
-}
-
 function tuningRow(deck, ctx) {
   const info = store.getDeckTuningInfo(deck.id);
   const { own, effective, sources } = info;
   const ownAny = Object.keys(own).length > 0;
+  const level = matchDifficulty(own);
+  const paused = store.isDeckPaused(deck.id);
   const hasChildren = deck.childIds.length > 0;
   const isExpanded = ctx.expanded.has(deck.id);
+  const fineOpen = ctx.fineOpen && ctx.fineOpen.has(deck.id);
   const inheritedFrom = [...new Set(
     [sources.easeMultiplier, sources.maxInterval].filter((id) => id && id !== deck.id),
   )].map((id) => ctx.derived.decks.get(id)?.name || id);
-
   const note = inheritedFrom.length
-    ? ` · inherited from ${escapeHtml(inheritedFrom.join(' & '))}`
-    : ownAny ? ' · custom' : ' · default';
+    ? `Inherited from ${inheritedFrom.join(' & ')}`
+    : ownAny ? 'Custom for this folder' : 'Built-in default';
 
   const chevron = hasChildren
     ? `<button type="button" class="deck-chevron" data-action="toggle-tune-expand" data-deck="${escapeHtml(deck.id)}" aria-expanded="${isExpanded}" aria-label="${isExpanded ? 'Collapse' : 'Expand'} ${escapeHtml(deck.name)}">${icon(isExpanded ? 'chevronDown' : 'chevronRight', '', 19)}</button>`
@@ -110,46 +97,69 @@ function tuningRow(deck, ctx) {
 
   const name = escapeHtml(deck.name);
   const id = escapeHtml(deck.id);
+  const ownEase = own.easeMultiplier !== undefined ? own.easeMultiplier : effective.easeMultiplier;
+  const ownMax = own.maxInterval !== undefined ? own.maxInterval : effective.maxInterval;
+  const activePreset = level === 'custom' ? null : difficultyPreset(level);
+  const pills = DIFFICULTY_ORDER.map((presetId) => {
+    const preset = difficultyPreset(presetId);
+    const active = level === presetId;
+    return `<button type="button" class="difficulty-pill difficulty-pill--${presetId}${active ? ' is-active' : ''}" data-action="set-deck-difficulty" data-deck="${id}" data-level="${presetId}" aria-pressed="${active}" title="${escapeHtml(preset.desc)}">${escapeHtml(preset.label)}</button>`;
+  }).join('');
 
   return `
-    <div class="tune-row${ownAny ? ' is-custom' : ''}" style="--depth:${deck.depth}">
-      ${chevron}
-      <div class="tune-row__main">
-        <div class="tune-row__title">
-          <strong class="tune-row__name">${name}</strong>
-          ${ownAny ? `<span class="tune-badge">Custom</span><button type="button" class="btn btn-quiet btn-xs tune-reset" data-action="reset-deck-tuning" data-deck="${id}" aria-label="Reset tuning for ${name}">Reset</button>` : ''}
+    <div class="tune-row tune-card${ownAny ? ' is-custom' : ''}${paused ? ' is-paused' : ''}" style="--depth:${deck.depth}">
+      <div class="tune-row__head">
+        ${chevron}
+        <div class="tune-row__main">
+          <div class="tune-row__title">
+            <strong class="tune-row__name">${name}</strong>
+            ${level === 'custom' ? '<span class="tune-badge">Custom</span>' : ''}
+            ${paused ? '<span class="tune-badge tune-badge--paused">Paused</span>' : ''}
+            ${ownAny ? `<button type="button" class="btn btn-quiet btn-xs tune-reset" data-action="reset-deck-tuning" data-deck="${id}" aria-label="Reset tuning for ${name}">Reset</button>` : ''}
+          </div>
+          <span class="tune-row__effective">Effective ${fmtMultiplier(effective.easeMultiplier)} growth · max ${formatMaxInterval(effective.maxInterval)} · ${escapeHtml(note)}</span>
         </div>
-        <span class="tune-row__effective">Effective ${fmtMultiplier(effective.easeMultiplier)} growth · max ${formatMaxInterval(effective.maxInterval)}${note}</span>
       </div>
-      <div class="tune-row__controls">
-        <label class="tune-control">
-          <span class="tune-control__label">Ease multiplier</span>
-          ${tuningSelect({ field: 'easeMultiplier', deck, ownValue: own.easeMultiplier, options: EASE_OPTIONS, formatValue: fmtMultiplier })}
-        </label>
-        <label class="tune-control">
-          <span class="tune-control__label">Max interval</span>
-          ${tuningSelect({ field: 'maxInterval', deck, ownValue: own.maxInterval, options: MAX_INTERVAL_OPTIONS, formatValue: formatMaxInterval })}
-        </label>
+      <div class="difficulty-picker" role="group" aria-label="Difficulty for ${name}">
+        ${pills}
       </div>
+      <p class="difficulty-desc">${level === 'custom' ? 'Custom tuning: choose a preset to replace it, or fine-tune below.' : escapeHtml(activePreset.desc)}</p>
+      <details class="tune-fine" data-tune-fine="${id}"${fineOpen ? ' open' : ''}>
+        <summary>Fine tune</summary>
+        <div class="tune-sliders">
+          <label class="tune-slider">
+            <span class="tune-slider__head"><span class="tune-control__label">Ease growth</span><output class="tune-slider__value" data-tuning-value="easeMultiplier" data-deck="${id}">${fmtMultiplier(ownEase)}</output></span>
+            <input type="range" min="0.5" max="1.5" step="0.05" value="${Number(ownEase)}" data-tuning-range="easeMultiplier" data-deck="${id}" aria-label="Ease growth multiplier for ${name}">
+            <small>0.5× gentler growth → 1.5× faster growth</small>
+          </label>
+          <label class="tune-slider">
+            <span class="tune-slider__head"><span class="tune-control__label">Max interval</span><output class="tune-slider__value" data-tuning-value="maxInterval" data-deck="${id}">${formatMaxInterval(ownMax)}</output></span>
+            <input type="range" min="30" max="1095" step="15" value="${Number(ownMax)}" data-tuning-range="maxInterval" data-deck="${id}" aria-label="Maximum interval days for ${name}">
+            <small>30 days → 3 years (cap on how long a card can wait)</small>
+          </label>
+        </div>
+        <p class="field-hint">${ownAny ? 'Sliders change only this folder; sub-folders inherit unless they have their own override.' : 'Moving a slider creates an override just for this folder.'} Reset restores inheritance/defaults for both fields.</p>
+      </details>
     </div>`;
 }
 
 function renderTuningPanel(app) {
   const derived = store.getDerived();
   const expanded = app.ui && app.ui.tuneExpanded instanceof Set ? app.ui.tuneExpanded : new Set();
+  const fineOpen = app.ui && app.ui.tuneFineOpen instanceof Set ? app.ui.tuneFineOpen : new Set();
   const decks = collectVisibleTuningDecks(derived, expanded);
   return `
     <section class="panel settings-panel" aria-labelledby="set-tuning">
       <div class="panel-head">
         <div>
-          <h2 id="set-tuning">Scheduling by deck</h2>
-          <p>New cards start at <b>Orange 1 day · Yellow 2 days · Green 4 days</b>. Tune later growth and the maximum gap for harder or easier subjects; sub-decks inherit the nearest tuned parent.</p>
+          <h2 id="set-tuning">Difficulty by subject</h2>
+          <p>Choose how hard each subject feels with five friendly levels. Harder folders review sooner; easier ones wait longer. Expand a subject to tune its sub-folders; sub-folders inherit the nearest tuned parent.</p>
         </div>
       </div>
       ${decks.length
-        ? `<div class="tune-tree" role="group" aria-label="Deck scheduling settings">${decks.map((deck) => tuningRow(deck, { derived, expanded })).join('')}</div>`
-        : `<div class="mini-empty">No decks yet. Import notes to tune their scheduling.</div>`}
-      <p class="field-hint">The ease multiplier scales intervals <em>after</em> a card’s first successful review (0.75× is gentler, 1.25× is faster). Max interval caps how long any card can wait. Changes apply from the next rating — existing due dates are untouched.</p>
+        ? `<div class="tune-tree" role="group" aria-label="Subject difficulty settings">${decks.map((deck) => tuningRow(deck, { derived, expanded, fineOpen })).join('')}</div>`
+        : `<div class="mini-empty">No decks yet. Import notes to tune their difficulty.</div>`}
+      <p class="field-hint">Presets map to the ease multiplier (interval growth after the first successful review) and the maximum interval cap. Existing due dates are untouched; changes apply from each card’s next rating.</p>
     </section>`;
 }
 
@@ -538,7 +548,7 @@ export function mountSettings(root, app) {
     });
   }
 
-  // Deck tuning selects save immediately and re-render the panel in place.
+  // Deck tuning selects (legacy selects if present) save immediately and re-render.
   root.querySelectorAll('select[data-tuning-field]').forEach((select) => {
     select.addEventListener('change', () => {
       const deckId = select.dataset.deck;
@@ -548,6 +558,33 @@ export function mountSettings(root, app) {
       store.setDeckSetting(deckId, field, value);
       app.refresh({ preserveScroll: true });
       requestAnimationFrame(() => window.scrollTo(0, scrollY));
+    });
+  });
+
+  // Difficulty cards: remember open fine-tune panels across refreshes.
+  root.querySelectorAll('details[data-tune-fine]').forEach((details) => {
+    details.addEventListener('toggle', () => {
+      if (!(app.ui.tuneFineOpen instanceof Set)) app.ui.tuneFineOpen = new Set();
+      const deckId = details.dataset.tuneFine;
+      if (details.open) app.ui.tuneFineOpen.add(deckId); else app.ui.tuneFineOpen.delete(deckId);
+    });
+  });
+
+  // Fine-tune sliders: live label while dragging, save once on change.
+  root.querySelectorAll('input[data-tuning-range]').forEach((input) => {
+    input.addEventListener('input', () => {
+      const kind = input.dataset.tuningRange;
+      const output = input.closest('.tune-slider')?.querySelector('[data-tuning-value]');
+      if (output) output.textContent = kind === 'easeMultiplier' ? fmtMultiplier(Number(input.value)) : formatMaxInterval(Number(input.value));
+    });
+    input.addEventListener('change', () => {
+      const deckId = input.dataset.deck;
+      const field = input.dataset.tuningRange;
+      const scrollY = window.scrollY;
+      if (store.setDeckSetting(deckId, field, Number(input.value))) {
+        app.refresh({ preserveScroll: true });
+        requestAnimationFrame(() => window.scrollTo(0, scrollY));
+      }
     });
   });
 

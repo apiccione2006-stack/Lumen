@@ -15,6 +15,8 @@ import { assessExamLoad, computeExamDates, examDaysRemaining } from '../js/examM
 import { cleanAnkiField, parseDelimitedCards, parseDelimitedRows } from '../js/importers.js';
 import { buildForecast, countNewIntroduced, forecastWindow, masteryCounts, summarizeLog } from '../js/statsModel.js';
 import { nextOccurrence } from '../js/reminders.js';
+import { buildMorningSubjectTree, hasSelectedDescendant, isScopeCoveredByAncestor, toggleScopeSelection } from '../js/morningPicker.js';
+import { DIFFICULTY_PRESETS, difficultyPreset, matchDifficulty } from '../js/tuningPresets.js';
 
 const results = [];
 let group = 'General';
@@ -946,6 +948,57 @@ test('log summary, mastery and new-card introductions', () => {
     { srs: { reviews: 2, interval: 4, due: '2026-12-20', lastRating: 'green', pendingQueue: null, suspended: true } },
   ];
   eq(masteryCounts(cards, '2026-12-18'), { total: 4, new: 1, learning: 1, known: 1, suspended: 1, due: 2 });
+});
+
+section('Morning folders & difficulty presets');
+
+test('Morning scope selection is an antichain of subjects and sub-folders', () => {
+  let selected = new Set();
+  selected = toggleScopeSelection('analysis', selected);
+  eq([...selected], ['analysis']);
+  eq(isScopeCoveredByAncestor('analysis/topic-a', selected), 'analysis');
+  eq([...toggleScopeSelection('analysis/topic-a', selected)], ['analysis'], 'covered child is a no-op');
+  selected = toggleScopeSelection('analysis', selected);
+  eq([...selected], []);
+  selected = toggleScopeSelection('analysis/topic-a', selected);
+  eq([...selected], ['analysis/topic-a']);
+  eq(hasSelectedDescendant('analysis', selected), true);
+  selected = toggleScopeSelection('analysis', selected);
+  eq([...selected], ['analysis'], 'selecting a partial parent replaces descendants');
+  selected = toggleScopeSelection('analysis/topic-a', selected);
+  eq([...selected], ['analysis']);
+  selected = toggleScopeSelection('physics', selected);
+  eq([...selected], ['analysis', 'physics']);
+});
+
+test('buildMorningSubjectTree keeps only folders with new cards and nests sub-folders', () => {
+  const mkDeck = (id, name, depth, childIds = []) => ({ id, name, depth, childIds, labels: [name] });
+  const decks = new Map([
+    ['analysis', mkDeck('analysis', 'Analysis', 0, ['analysis/topic-a', 'analysis/empty'])],
+    ['analysis/topic-a', mkDeck('analysis/topic-a', 'Topic A', 1, ['analysis/topic-a/sub'])],
+    ['analysis/topic-a/sub', mkDeck('analysis/topic-a/sub', 'Sub', 2)],
+    ['analysis/empty', mkDeck('analysis/empty', 'Empty', 1)],
+    ['physics', mkDeck('physics', 'Physics', 0)],
+  ]);
+  const counts = { analysis: 4, 'analysis/topic-a': 4, 'analysis/topic-a/sub': 1, 'analysis/empty': 0, physics: 2 };
+  const tree = buildMorningSubjectTree({ decks, rootIds: ['analysis', 'physics'] }, (id) => counts[id]);
+  eq(tree.map((n) => n.id), ['analysis', 'physics']);
+  eq(tree[0].newCount, 4);
+  eq(tree[0].children.map((n) => n.id), ['analysis/topic-a']);
+  eq(tree[0].children[0].children.map((n) => n.id), ['analysis/topic-a/sub']);
+  eq(tree[1].children, []);
+});
+
+test('difficulty presets match tuning values and expose standard/custom states', () => {
+  eq(matchDifficulty({}), 'standard');
+  eq(matchDifficulty({ easeMultiplier: null, maxInterval: null }), 'standard');
+  eq(matchDifficulty({ easeMultiplier: DIFFICULTY_PRESETS.hard.easeMultiplier, maxInterval: DIFFICULTY_PRESETS.hard.maxInterval }), 'hard');
+  eq(matchDifficulty({ easeMultiplier: DIFFICULTY_PRESETS.veryEasy.easeMultiplier, maxInterval: DIFFICULTY_PRESETS.veryEasy.maxInterval }), 'veryEasy');
+  eq(matchDifficulty({ easeMultiplier: 0.75 }), 'custom');
+  eq(matchDifficulty({ easeMultiplier: 0.75, maxInterval: 365 }), 'custom');
+  eq(difficultyPreset('nope').id, 'standard');
+  eq([DIFFICULTY_PRESETS.hard.easeMultiplier, DIFFICULTY_PRESETS.hard.maxInterval], [0.75, 90]);
+  eq([DIFFICULTY_PRESETS.veryHard.easeMultiplier, DIFFICULTY_PRESETS.veryHard.maxInterval], [0.5, 60]);
 });
 
 section('Reminders & calendar export');

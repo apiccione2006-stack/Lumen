@@ -31,6 +31,7 @@ import { openModal } from '../ui.js';
 import { loadSessionPrefs, saveSessionPrefs, shuffledCopy } from '../sessionPrefs.js';
 import { extraPlanModeMeta } from '../extraPlans.js';
 import { getMorningAllowance, morningQueryOptions, sessionTimeLimitMs } from '../studyLimits.js';
+import { MorningSubjectPicker, buildMorningSubjectTree } from '../morningPicker.js';
 import { loadResumeSnapshot, saveResumeSnapshot, clearResumeSnapshot } from '../sessionResume.js';
 import { escapeHtml, pluralize, formatRelativeDay, cx } from '../utils.js';
 
@@ -820,16 +821,15 @@ export class SessionController {
     const allowance = getMorningAllowance(derived.today);
     const red = store.getQueueSummary('morning', { includeAll: this.includeAll, morningSubjects: [] });
     const redRemaining = this.includeAll ? red.total : red.toReview;
-    const rows = derived.rootIds
-      .map((id) => derived.decks.get(id))
-      .filter(Boolean)
-      .map((deck) => ({ deck, newCount: store.getQueueSummary('morning', { scopeDeckId: deck.id }).new }))
-      .filter((row) => row.newCount > 0);
-    const validNewIds = new Set(rows.map((row) => row.deck.id));
-    const previous = this.morningSubjects.filter((id) => validNewIds.has(id));
-    let selected = new Set(previous);
+    const newCountFor = (deckId) => store.getQueueSummary('morning', { scopeDeckId: deckId }).new;
+    const tree = buildMorningSubjectTree(derived, newCountFor);
+    const validIds = new Set();
+    const collectIds = (nodes) => { for (const node of nodes) { validIds.add(node.id); collectIds(node.children); } };
+    collectIds(tree);
+    const previous = this.morningSubjects.filter((id) => validIds.has(id));
+    let picker = null;
     let draftShuffle = !!this.shuffle;
-    const selectedNewCount = () => rows.reduce((sum, row) => sum + (selected.has(row.deck.id) ? row.newCount : 0), 0);
+    const selectedNewCount = () => (picker ? picker.getSelectedNewCount() : 0);
     const cappedNewCount = () => (allowance.remaining === null ? selectedNewCount() : Math.min(selectedNewCount(), allowance.remaining));
     const total = () => redRemaining + cappedNewCount();
     const allowanceNote = allowance.paused
@@ -838,24 +838,9 @@ export class SessionController {
         ? `<p class="morning-limit-note">${icon('info', '', 15)} Daily new-card limit: ${allowance.used}/${allowance.limit} introduced today — ${allowance.remaining} left for this session.</p>`
         : '';
 
-    const renderList = () => rows.map(({ deck, newCount }) => {
-      const on = selected.has(deck.id);
-      const name = escapeHtml(deck.name);
-      return `
-        <button type="button" class="morning-subject${on ? ' is-selected' : ''}" data-morning-subject="${escapeHtml(deck.id)}" role="checkbox" aria-checked="${on}">
-          <span class="morning-check" aria-hidden="true">${on ? icon('check', '', 15) : ''}</span>
-          <span class="morning-subject__icon" aria-hidden="true">${icon('folder', '', 18)}</span>
-          <span class="morning-subject__copy">
-            <strong>${name}</strong>
-            <small>${deck.childIds.length} ${deck.childIds.length === 1 ? 'sub-folder' : 'sub-folders'} · ${pluralize(newCount, 'new card')} left</small>
-          </span>
-          <span class="folder-row__count">${newCount}</span>
-        </button>`;
-    }).join('');
-
     const modal = openModal({
       title: 'Morning subjects & shuffle',
-      subtitle: 'Red retries are always included. Change which subjects add their new cards, or shuffle inside each subject. Nothing is mixed between subjects.',
+      subtitle: 'Red retries are always included. Add or remove subjects and individual sub-folders for new cards, or shuffle inside each subject. Nothing is mixed between subjects.',
       size: 'md',
       className: 'modal--morning',
       content: `
@@ -867,16 +852,16 @@ export class SessionController {
           </div>
           ${redRemaining ? `<span class="folder-row__count">${redRemaining}</span>` : ''}
         </div>
-        ${rows.length ? `
-          <p class="morning-pick-label">Add new cards from these subjects</p>
-          <div class="morning-subject-list" id="morning-session-subjects" role="group" aria-label="Subjects with new cards">${renderList()}</div>` : '<div class="mini-empty" style="margin-top:12px">No new cards are left to choose from.</div>'}
+        ${tree.length ? `
+          <p class="morning-pick-label">Add new cards from these subjects / sub-folders</p>
+          <div class="morning-subject-list" id="morning-session-subjects" role="group" aria-label="Subjects and sub-folders with new cards"></div>` : '<div class="mini-empty" style="margin-top:12px">No new cards are left to choose from.</div>'}
         ${allowanceNote}
         <label class="switch-row morning-shuffle-switch">
           <input type="checkbox" id="morning-sheet-shuffle"${draftShuffle ? ' checked' : ''}>
           <span class="switch" aria-hidden="true"></span>
           <span class="switch-row__copy"><strong>Shuffle within each subject</strong><small>Randomises cards only inside the same subject. Subjects are never mixed.</small></span>
         </label>
-        <p class="field-hint">Applying restarts this session with the cards still remaining. Cards already rated keep their new schedule.</p>`,
+        <p class="field-hint">Tap a subject for all its new cards, or expand it to pick a single sub-folder. Applying restarts this session with the cards still remaining; cards already rated keep their new schedule.</p>`,
       footer: `<button type="button" class="btn btn-secondary" data-morning-cancel>Cancel</button><button type="button" class="btn btn-primary" data-morning-apply></button>`,
     });
 
@@ -887,26 +872,23 @@ export class SessionController {
       applyBtn.disabled = count === 0;
       applyBtn.innerHTML = `${icon('shuffle', '', 17)} Apply &amp; restart · ${pluralize(count, 'card')}`;
     };
-    const redraw = () => {
-      if (listEl) listEl.innerHTML = renderList();
-      updateFooter();
-    };
+    if (listEl) {
+      picker = new MorningSubjectPicker({
+        container: listEl,
+        tree,
+        selected: previous,
+        onChange: updateFooter,
+      });
+    }
 
-    modal.body.addEventListener('click', (event) => {
-      const btn = event.target.closest('[data-morning-subject]');
-      if (!btn) return;
-      const id = btn.dataset.morningSubject;
-      if (selected.has(id)) selected.delete(id); else selected.add(id);
-      redraw();
-    });
     modal.body.addEventListener('change', (event) => {
       if (event.target.id === 'morning-sheet-shuffle') draftShuffle = event.target.checked;
     });
     modal.footer.addEventListener('click', (event) => {
       if (event.target.closest('[data-morning-cancel]')) { modal.close('cancel'); return; }
       if (!event.target.closest('[data-morning-apply]') || applyBtn.disabled) return;
-      const subjects = rows.filter((row) => selected.has(row.deck.id)).map((row) => row.deck.id);
-      const changed = subjects.join('|') !== previous.join('|') || draftShuffle !== !!this.shuffle;
+      const subjects = picker ? picker.getSelected().sort() : [];
+      const changed = subjects.join('|') !== previous.slice().sort().join('|') || draftShuffle !== !!this.shuffle;
       saveSessionPrefs({ shuffle: draftShuffle });
       modal.close('apply');
       if (changed) this.restart({ morningSubjects: subjects, shuffle: draftShuffle });

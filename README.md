@@ -42,7 +42,7 @@ To try it immediately, tap **Try a sample deck** on the Home screen, or choose *
 ### Smart single-deck sessions (v1.2+)
 - **One shared library:** Morning and Evening both read the same cards. There is no manual “assign this deck to Morning, that deck to Evening” step; every card lives in the unified single deck.
 - **Algorithmic routing by knowledge state:**
-  - **Morning Session** → **Red retries** (cards rated Red, plus seeded learning cards with interval 0) once due, **always included**, **plus new cards only from the subjects you pick in the Morning chooser**. No subject with new cards is selected automatically, and the choice is not remembered for the next morning.
+  - **Morning Session** → **Red retries** (cards rated Red, plus seeded learning cards with interval 0) once due, **always included**, **plus new cards only from the subjects / sub-folders you pick in the Morning chooser**. No folder with new cards is selected automatically, and the choice is not remembered for the next morning.
   - **Evening Session** → **only known cards** (history of Orange, Yellow or Green; `interval > 0`) once due. No new cards and no Red cards ever enter Evening.
   - A card rated Orange/Yellow/Green for the first time in Morning becomes known and moves to future Evening reviews when due. A card rated Red — in Morning, Evening or a deck review — becomes unknown again, leaves the session, and is scheduled for the **next Morning Session**.
   - Morning and Evening pools are disjoint, so a card is never counted or reviewed in both on the same day.
@@ -53,7 +53,7 @@ To try it immediately, tap **Try a sample deck** on the Home screen, or choose *
   - Tap = flip. Tap again = back to question.
   - Swipe **left = Red**, **right = Yellow**, **down = Orange**, **up = Green**. Vertical swipes are automatically disabled on long answers so reading/scrolling wins; sideways swipes and buttons still work.
   - Keyboard: `Space` / `Enter` flip, `F` opens Folders & shuffle, `1–4` or arrow keys rate, `Esc` exits.
-- **Morning chooser:** tapping **Morning Session** opens the **Morning subjects** sheet whenever new cards exist. Red retries are shown as always included; every subject with new cards starts **unchecked**, and you tap the subjects whose new cards you want this morning before pressing **Start Morning**. Inside a Morning session, the folder button reopens the same chooser (with Red fixed and subjects editable) plus the shuffle switch.
+- **Morning chooser (subjects + sub-folders):** tapping **Morning Session** opens the **Morning subjects & folders** sheet whenever new cards exist. Red retries are shown as always included; every subject/folder starts **unchecked**. The tree shows only folders with new cards: tap a subject to add all its new cards, or use the chevron to expand it and check a specific **sub-folder** (nested folders work too). Checking a partially selected parent selects the whole parent; a parent selection covers its sub-folders (shown checked/locked). The footer live-updates the total cards. Inside a Morning session, the folder button reopens the same tree (with Red fixed and folders editable) plus the shuffle switch.
 - **Empty/caught-up states:** if nothing is currently due for that session, the screen says why (e.g., “No known cards due tonight”) and offers **Study N cards ahead** when future cards exist for that stage.
 
 ### Folders, sub-folders and shuffle inside a session
@@ -124,12 +124,15 @@ After the first successful review, intervals evolve from each card's ease and co
 - Red cards are retried even if the user did not touch any manual plan; no assignment step exists.
 - Data from older versions (`pendingQueue = 'evening'`) is migrated on load: Red cards with a due date today or earlier move to **tomorrow morning**.
 
-### Deck tuning
-**Settings → Scheduling by deck** lets you adjust two things per subject or sub-deck:
-- **Ease multiplier:** `0.5×`, `0.75×`, `1.0×`, `1.25×`, `1.5×` (default `1.0×`).
-- **Max interval:** 30 days, 60 days, 90 days, 6 months, 1 year, 18 months, 2 years, or 3 years (default `1 year`).
+### Difficulty by subject & fine tuning
+**Settings → Difficulty by subject** shows a card for each subject/sub-folder with five large interactive difficulty pills, live descriptions and expandable fine-tuning:
+- **Very easy:** ease `1.5×`, max interval `18 months`.
+- **Easy:** ease `1.25×`, max interval `1 year`.
+- **Standard:** clears the folder's overrides → built-in default on a root, or inherits the nearest tuned parent on a sub-folder.
+- **Hard:** ease `0.75×`, max interval `3 months`.
+- **Very hard:** ease `0.5×`, max interval `2 months`.
 
-Sub-decks inherit each field independently from the nearest tuned parent; expand a course to tune a specific sub-deck. **Reset** returns a deck to inherited defaults. Tuning changes affect the next ratings immediately; existing due dates are untouched. Seed intervals (`1 / 2 / 4`) are fixed and are not multiplied by tuning.
+Each card shows the **effective** values and where they come from (built-in, custom, or “Inherited from …”). **Fine tune** reveals two live sliders — Ease growth `0.5×–1.5×` and Max interval `30 days–3 years` — with instant value labels; moving a slider creates an override only for that folder. A `Custom` badge appears for mixed/custom values, and **Reset** clears the folder's overrides (a paused flag, if any, is preserved). Tuning changes affect the next ratings immediately; existing due dates are untouched. Seed intervals (`1 / 2 / 4`) are fixed and are not multiplied by tuning.
 
 Example sequences for repeated Green ratings:
 
@@ -250,6 +253,9 @@ flashcards-pwa/
 │   ├── calendarExport.js       Pure .ics export of planned extra reviews
 │   ├── examModel.js            Pure exam date schedule + workload assessment
 │   ├── examPlanModal.js        Create/edit exam plan modal with live schedule preview
+│   ├── morningChooser.js       Morning start chooser with subject/sub-folder tree
+│   ├── morningPicker.js        Shared subject/sub-folder tree picker widget
+│   ├── tuningPresets.js        Difficulty presets + matching helpers
 │   ├── extraPlans.js           Extra-review mode metadata (full / known / learning)
 │   ├── extraPlanUi.js          Shared extra-plan row renderer for Home, Plan and Calendar
 │   ├── extraPlanModal.js       "Plan an extra review" modal (mode, folder, live count)
@@ -281,7 +287,7 @@ flashcards-pwa/
 ├── icons/                      App icons, maskable icon, Apple touch icon, shortcut icons, SVG
 └── tests/
     ├── test.html               Open over HTTP to run the browser test runner
-    └── tests.js                74 pure-module tests (incl. cloze/importers, calendar, stats, exam model, media resolver, extra/exam sync merge; optional live fixtures skipped if absent)
+    └── tests.js                77 pure-module tests (incl. cloze/importers, calendar, stats, exam model, media resolver, Morning picker scopes, difficulty presets, extra/exam sync merge; optional live fixtures skipped if absent)
 ```
 
 ### Where state lives
@@ -326,7 +332,7 @@ Everything is static. Deploy **only the contents of this `flashcards-pwa` folder
    (or `https://<your-username>.github.io/` if you used the `<username>.github.io` repo).
 6. Open that HTTPS URL on your iPhone/iPad and install it (below). All paths and the manifest use relative URLs, so sub-path hosting works, and `.nojekyll` keeps vendor files untouched.
 
-To update later, push the changed files. The service worker is **network-first**, so online launches get fresh files automatically; if you added or removed files in `sw.js`'s precache list, bump `CACHE_NAME` (the v1.4.0 release uses `lumen-shell-v1.4.0` and precaches all new v1.4 modules — assets, importers, stats, cards, exam planner, reminders, backups — plus the v1.3/v1.2 modules). After updating, reload the online app once or twice so the new service worker takes over; existing local data and sync settings are preserved.
+To update later, push the changed files. The service worker is **network-first**, so online launches get fresh files automatically; if you added or removed files in `sw.js`'s precache list, bump `CACHE_NAME` (the v1.4.1 release uses `lumen-shell-v1.4.1` and precaches all new v1.4/v1.4.1 modules — assets, importers, stats, cards, exam planner, reminders, backups, Morning picker, tuning presets — plus the v1.3/v1.2 modules). After updating, reload the online app once or twice so the new service worker takes over; existing local data and sync settings are preserved.
 
 ### Netlify (drag-and-drop or Git)
 - **Fastest:** go to [app.netlify.com/drop](https://app.netlify.com/drop) and drag the `flashcards-pwa` folder onto the page. Netlify gives you an HTTPS URL immediately.
@@ -364,7 +370,7 @@ python -m http.server 8080
 # open http://localhost:8080/tests/test.html
 ```
 
-Expected shipped result: **74 passed · 1 skipped** (scheduler math, Red/Morning/Evening transitions, tuning sequences, previews, parser incl. inline SR seeds and cloze, schedule importer, Markdown/KaTeX/XSS/SVG safety + local media resolver, CSV/TSV/Anki importers, calendar month/history, stats forecast/mastery, exam model, reminders, `.ics` export, extra/exam plan and cloud merge/tombstone/domain/review-log/config helpers). The skipped test is the optional live-fixture check; if you temporarily add real notes to `tests/fixtures/` (`a04.md`, `fsm05.md`, `p02.md`, `stm00.md`, `tmm05.md`), it runs those too. Cloud transport and the two-device flow were additionally exercised against an in-memory GitHub Contents API mock (connect, bad-token error, phone rating → auto push → PC pull, PC card import → phone pull, reload startup sync, offline error → recovery, extra plan create/complete/delete sync). Headless-Chrome end-to-end flows covered the Morning subject chooser, folder/shuffle sheet, Calendar history, extra/exam plans and rebalancing, .ics and subject backup, Cards browser (search, leech, suspend, reset, pause folder, Obsidian links), Stats, local image/audio + cloze import/rendering, resume + undo + time limit, daily new-card limit + pause-new, and reminder UI with a stubbed Notification API.
+Expected shipped result: **77 passed · 1 skipped** (scheduler math, Red/Morning/Evening transitions, tuning sequences, previews, parser incl. inline SR seeds and cloze, schedule importer, Markdown/KaTeX/XSS/SVG safety + local media resolver, CSV/TSV/Anki importers, calendar month/history, stats forecast/mastery, exam model, reminders, `.ics` export, Morning picker scopes, difficulty presets, extra/exam plan and cloud merge/tombstone/domain/review-log/config helpers). The skipped test is the optional live-fixture check; if you temporarily add real notes to `tests/fixtures/` (`a04.md`, `fsm05.md`, `p02.md`, `stm00.md`, `tmm05.md`), it runs those too. Cloud transport and the two-device flow were additionally exercised against an in-memory GitHub Contents API mock (connect, bad-token error, phone rating → auto push → PC pull, PC card import → phone pull, reload startup sync, offline error → recovery, extra plan create/complete/delete sync). Headless-Chrome end-to-end flows covered the Morning subject/sub-folder chooser and in-session sheet, folder/shuffle sheet, Calendar history, extra/exam plans and rebalancing, .ics and subject backup, Cards browser (search, leech, suspend, reset, pause folder, Obsidian links), Stats, local image/audio + cloze import/rendering, resume + undo + time limit, daily new-card limit + pause-new, reminder UI with a stubbed Notification API, and the interactive Difficulty-by-subject cards (presets, inheritance, Reset, fine-tune sliders).
 
 ---
 

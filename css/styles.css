@@ -2991,3 +2991,133 @@ code {
   .session-folder-btn { height: 38px; padding: 0 8px; }
   .session-top__tools { gap: 4px; }
 }
+
+/* ======================= v1.4.1 — Morning folders & difficulty UI ========= */
+
+/* Morning subject/sub-folder tree (start chooser + in-session sheet) */
+.morning-tree { display: flex; flex-direction: column; gap: 4px; }
+.morning-node-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: calc(min(var(--depth, 0), 5) * 13px);
+}
+.morning-node__chev {
+  width: 28px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  color: var(--text-2);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.morning-node__chev:hover { background: var(--surface-2); color: var(--text); }
+.morning-node__chev--empty { pointer-events: none; }
+.morning-node-row .morning-subject { flex: 1; min-width: 0; min-height: 48px; padding: 8px 10px; }
+.morning-node.is-partial { background: var(--brand-soft); border-color: var(--brand); }
+.morning-node.is-partial .morning-check { background: var(--surface); border-color: var(--brand); color: var(--brand); }
+.morning-node.is-inherited { background: var(--brand-soft); border-color: var(--border-subtle); opacity: 0.8; cursor: default; }
+.morning-node.is-inherited .morning-subject__copy strong { color: var(--text-2); }
+.morning-node.is-inherited .morning-check { opacity: 0.75; }
+.morning-node-row .folder-row__count { min-width: 28px; }
+
+/* Difficulty cards per subject */
+.tune-tree { gap: 2px; margin: 0 -4px; }
+.tune-row.tune-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+  margin: 7px 0 0 calc(min(var(--depth, 0), 5) * 12px);
+  padding: 12px 12px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  background: var(--surface);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.tune-row.tune-card:first-child { margin-top: 0; }
+.tune-row.tune-card.is-custom { background: var(--surface); border-color: var(--brand-soft); box-shadow: inset 3px 0 0 var(--brand); }
+.tune-row.tune-card.is-paused { opacity: 0.82; }
+.tune-row.tune-card .tune-row__head { display: flex; align-items: flex-start; gap: 3px; }
+.tune-row.tune-card .tune-row__main { flex: 1; min-width: 0; gap: 2px; }
+.tune-row.tune-card .tune-row__title { gap: 5px 6px; }
+.tune-row.tune-card .tune-row__name { font-size: 14.5px; font-weight: 690; letter-spacing: -0.01em; }
+.tune-row.tune-card .tune-row__effective { font-size: 11.5px; line-height: 1.4; color: var(--text-2); }
+.tune-row.tune-card .tune-badge { font-size: 9.5px; padding: 2px 6px; letter-spacing: 0.045em; }
+.tune-badge--paused { background: var(--surface-3) !important; color: var(--text-2) !important; }
+.tune-row.tune-card .tune-reset { margin-left: auto; min-height: 26px; padding: 0 6px; font-size: 11.5px; }
+.tune-row.tune-card .deck-chevron { flex: none; width: 28px; height: 30px; margin-top: -1px; }
+
+.difficulty-picker { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+.difficulty-pill {
+  --diff-color: var(--brand-ink);
+  --diff-soft: var(--brand-soft);
+  min-height: 38px;
+  padding: 4px 2px;
+  border: 1.5px solid var(--border-subtle);
+  border-radius: 11px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 1.15;
+  font-weight: 680;
+  letter-spacing: -0.005em;
+  text-align: center;
+  transition: transform 0.12s ease, background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.difficulty-pill--veryEasy { --diff-color: #1A8257; --diff-soft: var(--success-soft); }
+.difficulty-pill--easy { --diff-color: #3B7A3B; --diff-soft: rgba(59, 122, 59, 0.12); }
+.difficulty-pill--standard { --diff-color: var(--brand-ink); --diff-soft: var(--brand-soft); }
+.difficulty-pill--hard { --diff-color: #9A5700; --diff-soft: rgba(236, 154, 30, 0.17); }
+.difficulty-pill--veryHard { --diff-color: #B32942; --diff-soft: var(--danger-soft); }
+[data-theme="dark"] .difficulty-pill--veryEasy { --diff-color: #6FDDA6; }
+[data-theme="dark"] .difficulty-pill--easy { --diff-color: #9FE0A0; --diff-soft: rgba(111, 221, 166, 0.12); }
+[data-theme="dark"] .difficulty-pill--hard { --diff-color: #FFC773; --diff-soft: rgba(242, 169, 59, 0.16); }
+[data-theme="dark"] .difficulty-pill--veryHard { --diff-color: #FF9BAA; }
+.difficulty-pill.is-active { background: var(--diff-soft); border-color: var(--diff-color); color: var(--diff-color); box-shadow: inset 0 0 0 0.5px var(--diff-color); }
+.difficulty-pill:active { transform: scale(0.95); }
+.difficulty-pill:focus-visible { outline: 3px solid var(--brand-soft); outline-offset: 1px; }
+.difficulty-desc { margin-top: -2px; font-size: 11.5px; line-height: 1.45; color: var(--text-2); }
+
+.tune-fine { border-top: 1px solid var(--border-subtle); padding-top: 8px; }
+.tune-fine summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 11.5px;
+  line-height: 1.3;
+  font-weight: 690;
+  color: var(--brand-ink);
+  user-select: none;
+}
+.tune-fine summary::-webkit-details-marker { display: none; }
+.tune-fine summary::before { content: "▸"; display: inline-block; font-size: 12px; transition: transform 0.15s ease; }
+.tune-fine[open] summary::before { transform: rotate(90deg); }
+.tune-sliders { display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 10px; }
+.tune-slider { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.tune-slider__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tune-slider .tune-control__label { font-size: 10.5px; font-weight: 750; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); white-space: normal; }
+.tune-slider__value { font-size: 12px; font-weight: 740; color: var(--text); font-variant-numeric: tabular-nums; }
+.tune-slider input[type="range"] {
+  width: 100%;
+  height: 26px;
+  margin: 0;
+  accent-color: var(--brand-fill);
+  cursor: pointer;
+}
+.tune-slider small { font-size: 10.5px; line-height: 1.4; color: var(--text-3); }
+.tune-fine .field-hint { margin-top: 8px; font-size: 11px; line-height: 1.45; }
+
+@media (hover: hover) and (pointer: fine) {
+  .morning-node__chev:hover { background: var(--surface-2); }
+  .difficulty-pill:hover:not(.is-active) { background: var(--surface); border-color: var(--border-strong); color: var(--text); }
+  .tune-fine summary:hover { color: var(--brand); }
+}
+@media (max-width: 360px) {
+  .difficulty-pill { min-height: 36px; font-size: 9.5px; }
+  .tune-row.tune-card { padding: 11px 10px 9px; }
+  .morning-node-row { padding-left: calc(min(var(--depth, 0), 5) * 10px); }
+}

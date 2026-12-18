@@ -33,6 +33,7 @@ import { initAssets, clearAssets } from './assets.js';
 import { ReminderManager } from './reminders.js';
 import { loadResumeSnapshot, clearResumeSnapshot } from './sessionResume.js';
 import { buildExtrasIcs } from './calendarExport.js';
+import { difficultyPreset } from './tuningPresets.js';
 
 const TABS = [
   { id: 'home', label: 'Home', icon: 'home' },
@@ -191,6 +192,7 @@ const App = {
     this.ui.deckSelection = new Set();
     this.ui.deckSelectMode = false;
     this.ui.tuneExpanded = new Set();
+    this.ui.tuneFineOpen = new Set();
     this.ui.cardSearch = '';
     this.ui.cardStatus = 'all';
     this.ui.cardScope = '';
@@ -484,9 +486,24 @@ const actions = {
     const deckId = el.dataset.deck;
     const deck = store.getDeck(deckId);
     if (!deck) return;
+    const scrollY = window.scrollY;
     if (store.resetDeckSetting(deckId)) {
       app.refresh({ preserveScroll: true });
-      toast(`Scheduling for ${deck.name} reset to inherited defaults.`, { tone: 'default' });
+      requestAnimationFrame(() => window.scrollTo(0, scrollY));
+      toast(`Difficulty for ${deck.name} reset to inherited/default.`, { tone: 'default', duration: 2200 });
+    }
+  },
+
+  'set-deck-difficulty'(el, event, app) {
+    const deckId = el.dataset.deck;
+    const deck = store.getDeck(deckId);
+    const preset = difficultyPreset(el.dataset.level);
+    if (!deck || !preset) return;
+    const scrollY = window.scrollY;
+    if (store.setDeckTuning(deckId, { easeMultiplier: preset.easeMultiplier, maxInterval: preset.maxInterval })) {
+      app.refresh({ preserveScroll: true });
+      requestAnimationFrame(() => window.scrollTo(0, scrollY));
+      toast(`${deck.name}: ${preset.label} difficulty saved.`, { tone: 'default', duration: 2000 });
     }
   },
 

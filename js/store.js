@@ -653,6 +653,37 @@ export function setDeckSetting(deckId, field, value) {
   return true;
 }
 
+/** Set/clear several tuning fields for one deck in a single commit (presets use this). */
+export function setDeckTuning(deckId, patch = {}) {
+  const d = ensureDerived();
+  if (!d.decks.has(deckId) || !patch || typeof patch !== 'object') return false;
+  const settings = state.deckSettings || (state.deckSettings = {});
+  const cfg = { ...(settings[deckId] || {}) };
+  let touched = false;
+  for (const field of TUNING_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(patch, field)) continue;
+    const value = patch[field];
+    touched = true;
+    if (value === null || value === undefined || value === '') {
+      delete cfg[field];
+      continue;
+    }
+    const num = Number(value);
+    if (!Number.isFinite(num)) return false;
+    if (field === 'easeMultiplier') {
+      cfg.easeMultiplier = Math.round(Math.min(MAX_EASE_MULTIPLIER, Math.max(MIN_EASE_MULTIPLIER, num)) * 100) / 100;
+    } else {
+      cfg.maxInterval = Math.min(MAX_MAX_INTERVAL, Math.max(MIN_MAX_INTERVAL, Math.round(num)));
+    }
+  }
+  if (!touched) return false;
+  if (Object.keys(cfg).length) settings[deckId] = cfg;
+  else delete settings[deckId];
+  touchMeta('tuning');
+  commit();
+  return true;
+}
+
 /** Remove all tuning overrides from a deck (a pause flag, if any, is preserved). */
 export function resetDeckSetting(deckId) {
   const cfg = state.deckSettings?.[deckId];
@@ -962,11 +993,12 @@ function sortBuckets(dueNow, fresh, future) {
  *   • Evening = known cards (Orange / Yellow / Green history, interval > 0)
  *     once due.
  *   • Morning = Red retries / interval-0 learning cards once due (ALWAYS
- *     included) + NEW cards only from the subjects the user chose.
- *     Pass `morningSubjects` (array of top-level subject/deck ids) to choose
- *     which subjects contribute new cards; an empty array means Red retries
- *     only. Omit `morningSubjects` (undefined) for overview counts, where all
- *     new cards are counted as available potential.
+ *     included) + NEW cards only from the subjects/sub-folders the user chose.
+ *     Pass `morningSubjects` (array of any deck/sub-folder ids) to choose
+ *     which folders contribute new cards; an empty array means Red retries
+ *     only. A parent scope includes its sub-folders; overlapping scopes never
+ *     duplicate cards. Omit `morningSubjects` (undefined) for overview counts,
+ *     where all new cards are counted as available potential.
  * The two sessions are disjoint; no queue assignment is needed.
  * `scopeDeckId` optionally narrows Evening/custom counts to a folder.
  */
@@ -981,7 +1013,12 @@ export function getQueueSession(queue, { includeAll = false, scopeDeckId = null,
     if (!inScopeDeck(card, scopeDeckId)) return false;
     if (morning) {
       if (isKnownCard(card)) return false;
-      if (chosenMorning && isNew(card)) return chosenMorning.has(card.deckId.split('/')[0]);
+      if (chosenMorning && isNew(card)) {
+        for (const scope of chosenMorning) {
+          if (scope && (card.deckId === scope || card.deckId.startsWith(`${scope}/`))) return true;
+        }
+        return false;
+      }
       return true;
     }
     return isKnownCard(card);
