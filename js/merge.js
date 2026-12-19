@@ -218,7 +218,24 @@ export function mergeStates(local, remote) {
     if (num(tombstones.sources[base.sourceId]) >= created) continue;
 
     const srs = lc && rc ? chooseSrs(lc, rc) : base.srs;
-    const mergedCard = { ...clone(base), srs: clone(srs) };
+    // Deck membership is per-card: a manual move on either device wins by its
+    // deckUpdatedAt stamp, while front/back/source still follow the library.
+    const lu = num(lc?.deckUpdatedAt);
+    const ru = num(rc?.deckUpdatedAt);
+    let deckId = base.deckId;
+    if (lc && rc) {
+      if (lu > ru) deckId = lc.deckId;
+      else if (ru > lu) deckId = rc.deckId;
+    }
+    if (!deckId) deckId = base.deckId;
+    const mergedCard = {
+      ...clone(base),
+      deckId,
+      srs: clone(srs),
+    };
+    if (lu || ru || Object.prototype.hasOwnProperty.call(base, 'deckUpdatedAt')) {
+      mergedCard.deckUpdatedAt = Math.max(lu, ru, num(base.deckUpdatedAt));
+    }
     cards.push(mergedCard);
 
     if (!labels[mergedCard.deckId]) {

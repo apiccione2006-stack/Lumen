@@ -159,8 +159,10 @@ export function renderCards(app) {
         </div>
         <div class="card-row__actions">
           ${uri ? `<a class="icon-btn card-row__action card-row__open" href="${escapeHtml(uri)}" target="_blank" rel="noopener noreferrer" aria-label="Open original note in Obsidian: ${escapeHtml(card.front.slice(0, 40))}" title="Open in Obsidian">${icon('externalLink', '', 17)}</a>` : ''}
+          <button type="button" class="icon-btn card-row__action" data-action="move-card" data-card="${id}" aria-label="Move card: ${escapeHtml(front.slice(0, 40))}" title="Move to another deck / sub-folder">${icon('folder', '', 17)}</button>
           <button type="button" class="icon-btn card-row__action" data-action="toggle-card-suspend" data-card="${id}" aria-label="${r.suspended ? 'Resume card' : 'Suspend card'}: ${escapeHtml(front.slice(0, 40))}" title="${r.suspended ? 'Resume card' : 'Suspend card'}">${icon(r.suspended ? 'play' : 'pause', '', 17)}</button>
           <button type="button" class="icon-btn card-row__action card-row__action--danger" data-action="reset-card-progress" data-card="${id}" aria-label="Reset progress for this card" title="Reset this card's progress">${icon('rotateCcw', '', 17)}</button>
+          <button type="button" class="icon-btn card-row__action card-row__action--danger" data-action="delete-card" data-card="${id}" aria-label="Delete card: ${escapeHtml(front.slice(0, 40))}" title="Delete this flashcard">${icon('trash', '', 17)}</button>
         </div>
       </li>`;
   }).join('');
@@ -182,7 +184,7 @@ export function renderCards(app) {
         <div class="page-header__copy">
           <p class="eyebrow">Library</p>
           <h1>Cards</h1>
-          <p class="page-sub">Search every card, suspend difficult ones, pause an entire folder and jump back to the original Obsidian note.</p>
+          <p class="page-sub">Search every card, move it to another deck or sub-folder, delete a single flashcard, suspend difficult ones, pause an entire folder and jump back to the original Obsidian note.</p>
         </div>
         <div class="page-actions">
           <button type="button" class="btn btn-secondary" data-action="navigate" data-tab="decks">${icon('arrowLeft', '', 17)} Decks</button>

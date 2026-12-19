@@ -2,7 +2,7 @@
  * utils.js — small, dependency-free helpers shared across Lumen.
  */
 
-export const APP_VERSION = '1.4.1';
+export const APP_VERSION = '1.4.2';
 
 /** Escape text before putting it into HTML. Used everywhere user/Markdown text is rendered. */
 export function escapeHtml(value = '') {

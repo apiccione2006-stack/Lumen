@@ -781,6 +781,34 @@ test('mergeStates unions extra plans, keeps newest edits and deleted tombstones'
   eq(mergeStates(deleted, remote).extraPlans.find((p) => p.id === 'p3').deletedAt, T + 400, 'tombstone wins regardless of argument order');
 });
 
+test('manual card deck moves merge per card by deckUpdatedAt regardless of library side', () => {
+  const localMoved = makeState({
+    updatedAt: T + 500,
+    cards: [makeCard('c1', { deckId: 'moved', deckUpdatedAt: T + 400 })],
+  });
+  const remoteLibraryNewer = makeState({
+    updatedAt: T + 600,
+    meta: { library: T + 600 },
+    cards: [makeCard('c1', { deckId: 'deck', deckUpdatedAt: 0 })],
+  });
+  const merged = mergeStates(localMoved, remoteLibraryNewer).cards[0];
+  eq(merged.deckId, 'moved');
+  eq(merged.deckUpdatedAt, T + 400);
+  eq(mergeStates(remoteLibraryNewer, localMoved).cards[0].deckId, 'moved');
+
+  const localOldMove = makeState({
+    updatedAt: T + 500,
+    cards: [makeCard('c1', { deckId: 'moved', deckUpdatedAt: T + 200 })],
+  });
+  const remoteNewMove = makeState({
+    updatedAt: T + 520,
+    cards: [makeCard('c1', { deckId: 'other', deckUpdatedAt: T + 450 })],
+  });
+  const merged2 = mergeStates(localOldMove, remoteNewMove).cards[0];
+  eq(merged2.deckId, 'other');
+  eq(merged2.deckUpdatedAt, T + 450);
+});
+
 test('UTF-8 base64 round-trip keeps accents, math symbols and emoji', () => {
   const text = 'Perché ∫ f(x) dx ≠ 0 — flashcard 🚀\n"quotes" & <tags>';
   eq(fromBase64Utf8(toBase64Utf8(text)), text);

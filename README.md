@@ -93,6 +93,8 @@ The **Calendar** tab has two jobs: it is the daily history of what you actually 
 - **Daily new-card limit & Pause new cards:** device-local Morning controls. `Daily new-card limit` caps how many brand-new cards are introduced per day (Red retries/learning cards are never limited); Morning chooser, Home and Plan show how many remain. `Pause new cards` excludes all new cards until turned off; Red retries still run. Both are saved in `lumen-session-prefs-v1` next to shuffle.
 - **Study reminders:** optional local notifications at your Morning, Evening and Extra-plan times via the Web Notifications API, scheduled only while something is actually ready/planned; test button included. No push server: they fire while Lumen is open or an installed PWA is alive in the background, not if the OS fully closed it. Saved device-locally in `lumen-reminder-prefs-v1`.
 - **Cards browser:** open from **Stats**, **Settings → Library** or the **Cards** page (Decks tab stays highlighted). Search front/back/folder and filter by status (New, Learning/Red, Known, Due now, Difficult ≥4 Red, Suspended, In paused folders) and folder/sub-folder. Per card:
+  - **Move to deck / sub-folder:** pick any existing deck or sub-folder from the tree in the Move modal. The card leaves the old folder's counts immediately and keeps its SRS progress, review history and source link. The move is stored per card (`deckId`, `deckUpdatedAt`), merges across sync by newest move, and survives re-importing the original note; untouched cards still follow their note's deck.
+  - **Delete flashcard:** removes only that card after a confirmation (card front + current folder). Sync propagates the deletion via the card tombstone; its source's `cardCount` is updated, and if it was the source's last card the empty source metadata is removed too. Past reviews remain in history as a removed card. Re-importing the original note can add the card back.
   - **Suspend/Resume** (`srs.suspended`, synced with the card's `updatedAt`): excluded from all sessions and due/new counts.
   - **Reset this card**: returns only that card to New (its suspended flag stays); confirms first.
   - **Open in Obsidian**: deep link `obsidian://open?file=…&vault=…` for imported file cards; set the optional vault name in Settings.
@@ -184,6 +186,8 @@ The scheduler lives in **`js/scheduler.js`** and is pure and easy to test (`simu
 
 **Known vs not known** (`store.isKnownCard`): known = `reviews > 0`, `interval > 0`, `lastRating !== 'red'`, `pendingQueue !== 'morning'`. Everything else is Morning-stage.
 
+**Card location:** `card.deckId` is the current deck/sub-folder and `card.deckUpdatedAt` (`0` = never manually moved) records a manual move. Re-importing the source preserves a moved card's chosen deck and progress; syncing merges the move per card by the newer `deckUpdatedAt`. Deleting a card records `tombstones.cards[id]` so other devices drop it; old review-log entries remain as historical removed-card rows.
+
 ### Ease updates
 Ease is clamped to **1.30–3.00**:
 
@@ -251,6 +255,7 @@ flashcards-pwa/
 │   ├── obsidian.js             Optional vault name + obsidian:// open links for imported file cards
 │   ├── calendarModel.js        Pure month grid and daily history aggregation helpers
 │   ├── calendarExport.js       Pure .ics export of planned extra reviews
+│   ├── cardMoveModal.js        Move a flashcard to another deck/sub-folder modal
 │   ├── examModel.js            Pure exam date schedule + workload assessment
 │   ├── examPlanModal.js        Create/edit exam plan modal with live schedule preview
 │   ├── morningChooser.js       Morning start chooser with subject/sub-folder tree
@@ -280,14 +285,14 @@ flashcards-pwa/
 │       ├── plan.js             Smart session overview + limits + extras today + shuffle
 │       ├── calendar.js         Month history grid, selected-day history, exam plans, extra plans
 │       ├── stats.js            KPI cards, 7/30-day workload forecast, mastery, retention by subject
-│       ├── cards.js            Searchable card browser: suspend, reset card, pause folder, difficult, Obsidian link
+│       ├── cards.js            Searchable card browser: move, delete, suspend, reset, pause folder, difficult, Obsidian link
 │       ├── settings.js         Appearance, limits/reminders, cloud sync, tuning, attachments/vault, backup, reset
 │       └── session.js          Study overlay: undo, resume, time limit, Morning chooser, extra reviews, subject blocks, folder/shuffle sheet, flip, previews, swipes, summary
 ├── vendor/katex/               Local KaTeX 0.16.22 (JS, CSS, WOFF2 fonts, MIT licence)
 ├── icons/                      App icons, maskable icon, Apple touch icon, shortcut icons, SVG
 └── tests/
     ├── test.html               Open over HTTP to run the browser test runner
-    └── tests.js                77 pure-module tests (incl. cloze/importers, calendar, stats, exam model, media resolver, Morning picker scopes, difficulty presets, extra/exam sync merge; optional live fixtures skipped if absent)
+    └── tests.js                78 pure-module tests (incl. cloze/importers, calendar, stats, exam model, media resolver, Morning picker scopes, difficulty presets, manual card-move merge, extra/exam sync merge; optional live fixtures skipped if absent)
 ```
 
 ### Where state lives
@@ -332,7 +337,7 @@ Everything is static. Deploy **only the contents of this `flashcards-pwa` folder
    (or `https://<your-username>.github.io/` if you used the `<username>.github.io` repo).
 6. Open that HTTPS URL on your iPhone/iPad and install it (below). All paths and the manifest use relative URLs, so sub-path hosting works, and `.nojekyll` keeps vendor files untouched.
 
-To update later, push the changed files. The service worker is **network-first**, so online launches get fresh files automatically; if you added or removed files in `sw.js`'s precache list, bump `CACHE_NAME` (the v1.4.1 release uses `lumen-shell-v1.4.1` and precaches all new v1.4/v1.4.1 modules — assets, importers, stats, cards, exam planner, reminders, backups, Morning picker, tuning presets — plus the v1.3/v1.2 modules). After updating, reload the online app once or twice so the new service worker takes over; existing local data and sync settings are preserved.
+To update later, push the changed files. The service worker is **network-first**, so online launches get fresh files automatically; if you added or removed files in `sw.js`'s precache list, bump `CACHE_NAME` (the v1.4.2 release uses `lumen-shell-v1.4.2` and precaches all new v1.4/v1.4.1/v1.4.2 modules — assets, importers, stats, cards, card move, exam planner, reminders, backups, Morning picker, tuning presets — plus the v1.3/v1.2 modules). After updating, reload the online app once or twice so the new service worker takes over; existing local data and sync settings are preserved.
 
 ### Netlify (drag-and-drop or Git)
 - **Fastest:** go to [app.netlify.com/drop](https://app.netlify.com/drop) and drag the `flashcards-pwa` folder onto the page. Netlify gives you an HTTPS URL immediately.
@@ -370,7 +375,7 @@ python -m http.server 8080
 # open http://localhost:8080/tests/test.html
 ```
 
-Expected shipped result: **77 passed · 1 skipped** (scheduler math, Red/Morning/Evening transitions, tuning sequences, previews, parser incl. inline SR seeds and cloze, schedule importer, Markdown/KaTeX/XSS/SVG safety + local media resolver, CSV/TSV/Anki importers, calendar month/history, stats forecast/mastery, exam model, reminders, `.ics` export, Morning picker scopes, difficulty presets, extra/exam plan and cloud merge/tombstone/domain/review-log/config helpers). The skipped test is the optional live-fixture check; if you temporarily add real notes to `tests/fixtures/` (`a04.md`, `fsm05.md`, `p02.md`, `stm00.md`, `tmm05.md`), it runs those too. Cloud transport and the two-device flow were additionally exercised against an in-memory GitHub Contents API mock (connect, bad-token error, phone rating → auto push → PC pull, PC card import → phone pull, reload startup sync, offline error → recovery, extra plan create/complete/delete sync). Headless-Chrome end-to-end flows covered the Morning subject/sub-folder chooser and in-session sheet, folder/shuffle sheet, Calendar history, extra/exam plans and rebalancing, .ics and subject backup, Cards browser (search, leech, suspend, reset, pause folder, Obsidian links), Stats, local image/audio + cloze import/rendering, resume + undo + time limit, daily new-card limit + pause-new, reminder UI with a stubbed Notification API, and the interactive Difficulty-by-subject cards (presets, inheritance, Reset, fine-tune sliders).
+Expected shipped result: **78 passed · 1 skipped** (scheduler math, Red/Morning/Evening transitions, tuning sequences, previews, parser incl. inline SR seeds and cloze, schedule importer, Markdown/KaTeX/XSS/SVG safety + local media resolver, CSV/TSV/Anki importers, calendar month/history, stats forecast/mastery, exam model, reminders, `.ics` export, Morning picker scopes, difficulty presets, manual move merge, extra/exam plan and cloud merge/tombstone/domain/review-log/config helpers). The skipped test is the optional live-fixture check; if you temporarily add real notes to `tests/fixtures/` (`a04.md`, `fsm05.md`, `p02.md`, `stm00.md`, `tmm05.md`), it runs those too. Cloud transport and the two-device flow were additionally exercised against an in-memory GitHub Contents API mock (connect, bad-token error, phone rating → auto push → PC pull, PC card import → phone pull, reload startup sync, offline error → recovery, extra plan create/complete/delete sync). Headless-Chrome end-to-end flows covered the Morning subject/sub-folder chooser and in-session sheet, folder/shuffle sheet, Calendar history, extra/exam plans and rebalancing, .ics and subject backup, Cards browser (search, leech, suspend, reset, pause folder, Obsidian links, move to sub-folder, delete single/last card), Stats, local image/audio + cloze import/rendering, resume + undo + time limit, daily new-card limit + pause-new, reminder UI with a stubbed Notification API, and the interactive Difficulty-by-subject cards (presets, inheritance, Reset, fine-tune sliders).
 
 ---
 

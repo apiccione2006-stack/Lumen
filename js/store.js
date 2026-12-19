@@ -267,6 +267,7 @@ function normalizeLoaded(raw) {
       front,
       back,
       createdAt: typeof rc.createdAt === 'string' ? rc.createdAt : new Date().toISOString(),
+      deckUpdatedAt: Math.max(0, Number(rc.deckUpdatedAt) || 0),
       srs,
     });
   }
@@ -744,7 +745,10 @@ export function importSources(sources, { useEmbeddedSchedule = true } = {}) {
       clearTombstone('cards', parsed.id);
       const old = oldSourceCards.get(parsed.id);
       if (old) {
-        remaining.push({ ...old, deckId: src.deckId, front: parsed.front, back: parsed.back });
+        // Cards manually moved to another deck/sub-folder keep that override on
+        // re-import; untouched cards follow their note's deck again.
+        const manuallyMoved = Number(old.deckUpdatedAt) > 0;
+        remaining.push({ ...old, deckId: manuallyMoved ? old.deckId : src.deckId, front: parsed.front, back: parsed.back });
         result.kept += 1;
       } else {
         const seeded = useEmbeddedSchedule && parsed.seed ? seedToSrs(parsed.seed, today) : null;
@@ -755,6 +759,7 @@ export function importSources(sources, { useEmbeddedSchedule = true } = {}) {
           front: parsed.front,
           back: parsed.back,
           createdAt: nowIso,
+          deckUpdatedAt: 0,
           srs: seeded || newSrs(today),
         });
         if (seeded) result.seeded += 1;
@@ -802,6 +807,50 @@ export function deleteSource(sourceId) {
   touchMeta('library', ts);
   commit();
   return removed.length;
+}
+
+/**
+ * Delete one flashcard only. Records its tombstone for sync; if it was the
+ * last card of a source, that empty source metadata is removed too. Review
+ * history stays (shown as a removed card in Calendar/Stats).
+ */
+export function deleteCard(cardId) {
+  const card = getCard(cardId);
+  if (!card) return false;
+  const ts = Date.now();
+  setTombstone('cards', card.id, ts);
+  state.cards = state.cards.filter((c) => c.id !== card.id);
+  const remaining = state.cards.filter((c) => c.sourceId === card.sourceId).length;
+  if (remaining === 0) {
+    setTombstone('sources', card.sourceId, ts);
+    state.sources = state.sources.filter((s) => s.id !== card.sourceId);
+  } else {
+    const source = state.sources.find((s) => s.id === card.sourceId);
+    if (source) source.cardCount = remaining;
+  }
+  touchMeta('library', ts);
+  commit();
+  return true;
+}
+
+/**
+ * Move one flashcard to another existing deck/sub-folder. Its review progress
+ * and source history stay; the deck override survives source re-imports and
+ * syncs per card through deckUpdatedAt.
+ */
+export function moveCardToDeck(cardId, targetDeckId) {
+  const d = ensureDerived();
+  const card = d.cardById.get(cardId);
+  if (!card) return false;
+  const cleanTarget = typeof targetDeckId === 'string' ? targetDeckId.trim().replace(/^\/+|\/+$/g, '') : '';
+  if (!cleanTarget || !d.decks.has(cleanTarget) || card.deckId === cleanTarget) return false;
+  const ts = Date.now();
+  state.deckLabels[cleanTarget] = d.decks.get(cleanTarget).labels.slice();
+  card.deckId = cleanTarget;
+  card.deckUpdatedAt = ts;
+  touchMeta('library', ts);
+  commit();
+  return true;
 }
 
 export function resetProgress() {

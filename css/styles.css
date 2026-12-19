@@ -3121,3 +3121,65 @@ code {
   .tune-row.tune-card { padding: 11px 10px 9px; }
   .morning-node-row { padding-left: calc(min(var(--depth, 0), 5) * 10px); }
 }
+
+/* ======================= v1.4.2 — delete / move flashcard ================ */
+
+/* 5 actions per card row: keep compact and easy to tap */
+.card-row__actions { gap: 1px; }
+.card-row__action { width: 32px; height: 32px; }
+@media (max-width: 390px) {
+  .card-row__action { width: 30px; height: 30px; }
+  .card-row { gap: 4px; padding: 10px 2px; }
+  .card-row__actions { gap: 0; }
+}
+
+/* Move flashcard modal */
+.modal--move-card .modal-body { padding-bottom: 8px; }
+.move-card-preview {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+}
+.move-card-preview__icon {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+.move-card-preview__copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.move-card-preview__copy strong { font-size: 13.5px; line-height: 1.38; font-weight: 650; color: var(--text); overflow-wrap: anywhere; }
+.move-card-preview__copy small { font-size: 11.5px; line-height: 1.4; color: var(--text-2); }
+.move-card-preview__copy b { color: var(--text); font-weight: 680; }
+.modal--move-card .field { margin-top: 13px; }
+.move-card-target {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 9px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 12px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  transition: background 0.15s ease;
+}
+.move-card-target:empty { display: none; }
+.move-card-target.is-ready {
+  padding: 9px 11px;
+  background: var(--success-soft);
+  color: var(--text-2);
+}
+.move-card-target .icon { flex: none; margin-top: 2px; color: var(--brand); }
+.move-card-target.is-ready .icon { color: var(--success); }
+.move-card-target b { color: var(--text); font-weight: 680; }
+.modal--move-card .field-hint { margin-top: 10px; }
+.modal--move-card .mini-empty { margin-top: 12px; padding: 12px; border-radius: 14px; background: var(--surface-2); font-size: 12.5px; line-height: 1.5; color: var(--text-2); }

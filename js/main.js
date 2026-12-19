@@ -16,6 +16,7 @@ import { pluralize, APP_VERSION } from './utils.js';
 import { openImportModal, importSampleDeck } from './modals.js';
 import { openExtraPlanModal } from './extraPlanModal.js';
 import { openExamPlanModal } from './examPlanModal.js';
+import { openCardMoveModal } from './cardMoveModal.js';
 import { openSubjectBackupModal } from './backupUi.js';
 import { renderHome } from './views/home.js';
 import { renderDecks } from './views/decks.js';
@@ -526,6 +527,35 @@ const actions = {
     clearResumeSnapshot();
     app.refresh({ preserveScroll: true });
     toast('Saved session discarded.', { tone: 'default', duration: 1800 });
+  },
+
+  'move-card'(el, event, app) {
+    const cardId = el.dataset.card;
+    if (cardId) openCardMoveModal(app, cardId);
+  },
+
+  async 'delete-card'(el, event, app) {
+    const card = store.getCard(el.dataset.card);
+    if (!card) return;
+    const snippet = String(card.front || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+    const remainingInSource = store.getState().cards.filter((c) => c.sourceId === card.sourceId).length;
+    const path = store.getDeckPath(card.deckId) || card.deckId;
+    const ok = await confirmDialog({
+      title: 'Delete this flashcard?',
+      message: `Delete “${snippet}” from ${path}? Only this card is removed. Cloud sync propagates the deletion to your other devices${remainingInSource === 1 ? '; its import source had no other cards and is removed too' : ''}. Past reviews stay in history as a removed card, and re-importing the original note can bring the card back.`,
+      confirmLabel: 'Delete flashcard',
+      tone: 'danger',
+      iconName: 'trash',
+    });
+    if (!ok) return;
+    const scrollY = window.scrollY;
+    if (store.deleteCard(card.id)) {
+      app.refresh({ preserveScroll: true });
+      requestAnimationFrame(() => window.scrollTo(0, scrollY));
+      toast('Flashcard deleted.', { tone: 'success' });
+    } else {
+      toast('That card no longer exists.', { tone: 'error' });
+    }
   },
 
   'toggle-card-suspend'(el, event, app) {
